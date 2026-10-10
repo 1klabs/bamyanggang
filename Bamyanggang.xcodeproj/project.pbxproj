@@ -1,0 +1,363 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09F519D25F1E7E611054FB7 /* SettingsView.swift */; };
+		3AB502578302019F3F44559D /* SleepAssertion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12455831731F9DEFA845AFA0 /* SleepAssertion.swift */; };
+		3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABD4A698B8436411563C74F1 /* ServerController.swift */; };
+		6392C6F9D9E4F74F5318823C /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CF94F9FC9741FC733A6175 /* DashboardView.swift */; };
+		703FCD59429ED89D0B8C7C69 /* BamyanggangCore in Frameworks */ = {isa = PBXBuildFile; productRef = 01CA50B087BAA3A7657EB851 /* BamyanggangCore */; };
+		87F47E32843B665D491295C4 /* BamyanggangApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9150884D239F9849C3ED632 /* BamyanggangApp.swift */; };
+		A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */ = {isa = PBXBuildFile; productRef = B4F0866A495B46904DB99817 /* BamyanggangServer */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		12455831731F9DEFA845AFA0 /* SleepAssertion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepAssertion.swift; sourceTree = "<group>"; };
+		257E899879262D20F1F95F6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		43CF94F9FC9741FC733A6175 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		A97EEF715728978CBAADE8EE /* bamyanggang */ = {isa = PBXFileReference; lastKnownFileType = folder; name = bamyanggang; path = .; sourceTree = SOURCE_ROOT; };
+		ABD4A698B8436411563C74F1 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerController.swift; sourceTree = "<group>"; };
+		D9150884D239F9849C3ED632 /* BamyanggangApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BamyanggangApp.swift; sourceTree = "<group>"; };
+		DC0551E36F762776B3C44304 /* Bamyanggang.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bamyanggang.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F09F519D25F1E7E611054FB7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		5477A4EC45893AE1A2EF10B7 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */,
+				703FCD59429ED89D0B8C7C69 /* BamyanggangCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1ACB0BCB0CA1FECD3078C642 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				D9150884D239F9849C3ED632 /* BamyanggangApp.swift */,
+				43CF94F9FC9741FC733A6175 /* DashboardView.swift */,
+				257E899879262D20F1F95F6E /* Info.plist */,
+				ABD4A698B8436411563C74F1 /* ServerController.swift */,
+				F09F519D25F1E7E611054FB7 /* SettingsView.swift */,
+				12455831731F9DEFA845AFA0 /* SleepAssertion.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		2356C4DECE5A1B7ABB7E55DC /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				A97EEF715728978CBAADE8EE /* bamyanggang */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		238B72884D18B05EAF9CC5B2 = {
+			isa = PBXGroup;
+			children = (
+				1ACB0BCB0CA1FECD3078C642 /* App */,
+				2356C4DECE5A1B7ABB7E55DC /* Packages */,
+				4C1C0845F9E7B831DC4F47A4 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		4C1C0845F9E7B831DC4F47A4 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				DC0551E36F762776B3C44304 /* Bamyanggang.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F39BCD07DE2264269C4099A5 /* Bamyanggang */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DED3752202D158D7D00B647A /* Build configuration list for PBXNativeTarget "Bamyanggang" */;
+			buildPhases = (
+				DA68B9774094E8BB27AD2C26 /* Sources */,
+				5477A4EC45893AE1A2EF10B7 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Bamyanggang;
+			packageProductDependencies = (
+				B4F0866A495B46904DB99817 /* BamyanggangServer */,
+				01CA50B087BAA3A7657EB851 /* BamyanggangCore */,
+			);
+			productName = Bamyanggang;
+			productReference = DC0551E36F762776B3C44304 /* Bamyanggang.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		8DE5B96E37952E0520CF91D6 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					F39BCD07DE2264269C4099A5 = {
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 1277C0348FE916DA232EB24E /* Build configuration list for PBXProject "Bamyanggang" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 238B72884D18B05EAF9CC5B2;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				677E9C97D4FFFB3B219565CB /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 4C1C0845F9E7B831DC4F47A4 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F39BCD07DE2264269C4099A5 /* Bamyanggang */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DA68B9774094E8BB27AD2C26 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				87F47E32843B665D491295C4 /* BamyanggangApp.swift in Sources */,
+				6392C6F9D9E4F74F5318823C /* DashboardView.swift in Sources */,
+				3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */,
+				2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */,
+				3AB502578302019F3F44559D /* SleepAssertion.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		16CDECD65B8050A52CBA1325 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		1CB15F3C88FDF3B0A168B82B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang;
+				PRODUCT_NAME = Bamyanggang;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		3D262638488D57DAEE9FDA3D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		7CB2F3074A2503767D909BC2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang;
+				PRODUCT_NAME = Bamyanggang;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1277C0348FE916DA232EB24E /* Build configuration list for PBXProject "Bamyanggang" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3D262638488D57DAEE9FDA3D /* Debug */,
+				16CDECD65B8050A52CBA1325 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		DED3752202D158D7D00B647A /* Build configuration list for PBXNativeTarget "Bamyanggang" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1CB15F3C88FDF3B0A168B82B /* Debug */,
+				7CB2F3074A2503767D909BC2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		677E9C97D4FFFB3B219565CB /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		01CA50B087BAA3A7657EB851 /* BamyanggangCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BamyanggangCore;
+		};
+		B4F0866A495B46904DB99817 /* BamyanggangServer */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BamyanggangServer;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 8DE5B96E37952E0520CF91D6 /* Project object */;
+}

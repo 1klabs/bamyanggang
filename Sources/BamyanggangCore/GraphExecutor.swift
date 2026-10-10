@@ -1,0 +1,307 @@
+import Foundation
+import MLX
+
+public enum GraphError: Error, CustomStringConvertible {
+  case unsupportedOp(String)
+  case missingValue(node: String, name: String)
+  case badAttribute(node: String, String)
+
+  public var description: String {
+    switch self {
+    case .unsupportedOp(let op): "unsupported op \(op)"
+    case .missingValue(let node, let name): "\(node): missing value '\(name)'"
+    case .badAttribute(let node, let msg): "\(node): \(msg)"
+    }
+  }
+}
+
+/// Interprets an ONNX graph (as exported by tools/onnx2mlx.py) with MLX ops.
+/// Shapes are static, so the whole run is traced once by `mlx.compile` in `DrivingModel`.
+public final class GraphExecutor {
+  public let spec: GraphSpec
+  private var weights: [String: MLXArray]
+  /// Host copies of small integer constants (shapes, axes, slice bounds).
+  private var constInts: [String: [Int]] = [:]
+
+  public init(directory: URL) throws {
+    spec = try GraphSpec.load(from: directory)
+    weights = try loadArrays(url: directory.appending(path: "weights.safetensors"))
+    for (name, w) in weights where (w.dtype == .int64 || w.dtype == .int32) && w.size <= 64 {
+      constInts[name] = w.asType(.int64).asArray(Int64.self).map(Int.init)
+    }
+    try validateOps()
+    prepareConvWeights()
+  }
+
+  public static let supportedOps: Set<String> = [
+    "Add", "Sub", "Mul", "Div", "Cast", "Concat", "Conv", "Expand", "Gather", "GatherND", "Gelu", "Gemm",
+    "LayerNormalization", "MatMul", "Not", "ReduceMax", "ReduceMean", "Reshape", "Sigmoid", "Slice",
+    "Softmax", "Split", "Squeeze", "Transpose", "Unsqueeze", "Where", "Contiguous", "Identity",
+  ]
+
+  private func validateOps() throws {
+    if let bad = spec.nodes.first(where: { !Self.supportedOps.contains($0.op) }) {
+      throw GraphError.unsupportedOp("\(bad.domain.isEmpty ? "" : bad.domain + ":")\(bad.op)")
+    }
+  }
+
+  /// ONNX conv weights are (O, I/g, kH, kW); MLX wants (O, kH, kW, I/g). Do it once.
+  private func prepareConvWeights() {
+    for node in spec.nodes where node.op == "Conv" {
+      let w = node.inputs[1]
+      if let weight = weights[w], weight.ndim == 4 {
+        weights[w] = weight.transposed(0, 2, 3, 1)
+      }
+    }
+    eval(Array(weights.values))
+  }
+
+  /// Output dtype of every node (lazy, nothing is evaluated). Diagnostics only.
+  public func dtypes(_ feeds: [String: MLXArray]) throws -> [(name: String, op: String, dtype: DType)] {
+    var env = weights
+    for (k, v) in feeds { env[k] = v }
+    var rows: [(String, String, DType)] = []
+    for node in spec.nodes {
+      let outs = try execute(node, env)
+      for (name, value) in zip(node.outputs, outs) where !name.isEmpty { env[name] = value }
+      if let first = outs.first { rows.append((node.name, node.op, first.dtype)) }
+    }
+    return rows
+  }
+
+  public func run(_ feeds: [String: MLXArray]) throws -> [String: MLXArray] {
+    var env = weights
+    for (k, v) in feeds { env[k] = v }
+    for node in spec.nodes {
+      let outs = try execute(node, env)
+      for (name, value) in zip(node.outputs, outs) where !name.isEmpty {
+        env[name] = value
+      }
+    }
+    return Dictionary(uniqueKeysWithValues: try spec.outputs.map { o in
+      guard let v = env[o.name] else { throw GraphError.missingValue(node: "graph", name: o.name) }
+      return (o.name, v)
+    })
+  }
+
+  /// Evaluates node by node and returns (node, op, ms) sorted by cost. Diagnostics only.
+  public func profile(_ feeds: [String: MLXArray], runs: Int = 5) throws -> [(name: String, op: String, ms: Double)] {
+    var totals: [String: (op: String, ms: Double)] = [:]
+    for _ in 0..<runs {
+      var env = weights
+      for (k, v) in feeds { env[k] = v }
+      eval(Array(feeds.values))
+      for node in spec.nodes {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let outs = try execute(node, env)
+        eval(outs)
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+        totals[node.name, default: (node.op, 0)].ms += ms / Double(runs)
+        for (name, value) in zip(node.outputs, outs) where !name.isEmpty { env[name] = value }
+      }
+    }
+    return totals.map { ($0.key, $0.value.op, $0.value.ms) }.sorted { $0.ms > $1.ms }
+  }
+
+  // MARK: - ops
+
+  private func execute(_ n: NodeSpec, _ env: [String: MLXArray]) throws -> [MLXArray] {
+    func input(_ i: Int) throws -> MLXArray {
+      guard i < n.inputs.count, let v = env[n.inputs[i]] else {
+        throw GraphError.missingValue(node: n.name, name: i < n.inputs.count ? n.inputs[i] : "#\(i)")
+      }
+      return v
+    }
+    func optionalInput(_ i: Int) -> MLXArray? {
+      i < n.inputs.count && !n.inputs[i].isEmpty ? env[n.inputs[i]] : nil
+    }
+    func ints(_ i: Int) throws -> [Int]? {
+      guard i < n.inputs.count, !n.inputs[i].isEmpty else { return nil }
+      if let c = constInts[n.inputs[i]] { return c }
+      return try input(i).asType(.int64).asArray(Int64.self).map(Int.init)
+    }
+    func axis(_ a: Int, _ rank: Int) -> Int { a < 0 ? a + rank : a }
+
+    switch n.op {
+    case "Add": return [try input(0) + input(1)]
+    case "Sub": return [try input(0) - input(1)]
+    case "Mul": return [try input(0) * input(1)]
+    case "Div": return [try input(0) / input(1)]
+    case "Contiguous", "Identity": return [try input(0)]
+    case "Not": return [logicalNot(try input(0))]
+    case "Sigmoid": return [sigmoid(try input(0))]
+    case "Where": return [which(try input(0), try input(1), try input(2))]
+    case "MatMul": return [matmul(try input(0), try input(1))]
+
+    case "Cast":
+      guard let to = n.int("to"), let dtype = Self.onnxDType(to) else {
+        throw GraphError.badAttribute(node: n.name, "Cast to \(n.int("to") ?? -1)")
+      }
+      return [try input(0).asType(dtype)]
+
+    case "Concat":
+      let xs = try (0..<n.inputs.count).map(input)
+      return [concatenated(xs, axis: n.int("axis") ?? 0)]
+
+    case "Transpose":
+      let x = try input(0)
+      return [x.transposed(axes: n.ints("perm") ?? Array((0..<x.ndim).reversed()))]
+
+    case "Reshape":
+      let x = try input(0)
+      guard var shape = try ints(1) else { throw GraphError.badAttribute(node: n.name, "Reshape without shape") }
+      if (n.int("allowzero") ?? 0) == 0 {
+        for (i, d) in shape.enumerated() where d == 0 { shape[i] = x.shape[i] }
+      }
+      return [x.reshaped(shape)]
+
+    case "Squeeze":
+      let x = try input(0)
+      let axes = try ints(1) ?? n.ints("axes") ?? x.shape.indices.filter { x.shape[$0] == 1 }
+      return [x.squeezed(axes: axes.map { axis($0, x.ndim) })]
+
+    case "Unsqueeze":
+      var x = try input(0)
+      let axes = try ints(1) ?? n.ints("axes") ?? []
+      let rank = x.ndim + axes.count
+      for a in axes.map({ axis($0, rank) }).sorted() { x = x.expandedDimensions(axis: a) }
+      return [x]
+
+    case "Expand":
+      let x = try input(0)
+      guard let shape = try ints(1) else { throw GraphError.badAttribute(node: n.name, "Expand without shape") }
+      return [broadcast(x, to: Self.broadcastShape(x.shape, shape))]
+
+    case "Gather":
+      let x = try input(0)
+      let ax = axis(n.int("axis") ?? 0, x.ndim)
+      var idx = try input(1).asType(.int32)
+      idx = which(idx .< 0, idx + Int32(x.shape[ax]), idx)
+      return [take(x, idx, axis: ax)]
+
+    case "GatherND":
+      guard (n.int("batch_dims") ?? 0) == 0 else { throw GraphError.badAttribute(node: n.name, "GatherND batch_dims") }
+      let x = try input(0)
+      let idx = try input(1).asType(.int32)
+      let k = idx.shape.last!
+      let strides = (0..<k).map { i in x.shape[(i + 1)..<k].reduce(1, *) }
+      let dims = x.shape.prefix(k).map { Int32($0) }
+      var lin = MLXArray.zeros(Array(idx.shape.dropLast()), type: Int32.self)
+      for i in 0..<k {
+        var c = idx[.ellipsis, i]
+        c = which(c .< 0, c + dims[i], c)
+        lin = lin + c * Int32(strides[i])
+      }
+      let flat = x.reshaped([-1] + Array(x.shape.dropFirst(k)))
+      return [take(flat, lin, axis: 0)]
+
+    case "Slice":
+      var x = try input(0)
+      guard let starts = try ints(1), let ends = try ints(2) else {
+        throw GraphError.badAttribute(node: n.name, "Slice bounds")
+      }
+      let axes = try ints(3) ?? Array(0..<starts.count)
+      let steps = try ints(4) ?? Array(repeating: 1, count: starts.count)
+      for (i, a) in axes.enumerated() {
+        let ax = axis(a, x.ndim)
+        let dim = x.shape[ax]
+        let step = steps[i]
+        func clamp(_ v: Int, _ lo: Int, _ hi: Int) -> Int { min(max(v < 0 ? v + dim : v, lo), hi) }
+        let s = step > 0 ? clamp(starts[i], 0, dim) : clamp(starts[i], -1, dim - 1)
+        let e = step > 0 ? clamp(ends[i], 0, dim) : clamp(ends[i], -1, dim - 1)
+        let idx = Array(stride(from: s, to: e, by: step)).map(Int32.init)
+        if idx.count == dim && step == 1 { continue }
+        x = take(x, MLXArray(idx), axis: ax)
+      }
+      return [x]
+
+    case "Split":
+      let x = try input(0)
+      let ax = axis(n.int("axis") ?? 0, x.ndim)
+      if let sizes = try ints(1) {
+        let cuts = sizes.dropLast().reduce(into: [Int]()) { $0.append(($0.last ?? 0) + $1) }
+        return x.split(indices: cuts, axis: ax)
+      }
+      return x.split(parts: n.int("num_outputs") ?? n.outputs.count, axis: ax)
+
+    case "Softmax":
+      return [softmax(try input(0), axis: n.int("axis") ?? -1, precise: true)]
+
+    case "ReduceMax", "ReduceMean":
+      let x = try input(0)
+      let keep = (n.int("keepdims") ?? 1) == 1
+      let axes = (try ints(1) ?? n.ints("axes") ?? []).map { axis($0, x.ndim) }
+      if axes.isEmpty && (n.int("noop_with_empty_axes") ?? 0) == 1 { return [x] }
+      let all = axes.isEmpty ? Array(0..<x.ndim) : axes
+      return [n.op == "ReduceMax" ? x.max(axes: all, keepDims: keep) : x.mean(axes: all, keepDims: keep)]
+
+    case "Gelu":
+      let x = try input(0)
+      if n.string("approximate") == "tanh" {
+        let c = Float((2 / Double.pi).squareRoot())
+        return [0.5 * x * (1 + tanh(c * (x + 0.044715 * x * x * x)))]
+      }
+      return [0.5 * x * (1 + erf(x * Float(1 / 2.0.squareRoot())))]
+
+    case "Gemm":
+      var a = try input(0), b = try input(1)
+      if (n.int("transA") ?? 0) == 1 { a = a.T }
+      if (n.int("transB") ?? 0) == 1 { b = b.T }
+      var y = matmul(a, b)
+      let alpha = n.float("alpha") ?? 1, beta = n.float("beta") ?? 1
+      if alpha != 1 { y = y * alpha }
+      if let c = optionalInput(2) { y = y + (beta == 1 ? c : c * beta) }
+      return [y]
+
+    case "LayerNormalization":
+      let x = try input(0)
+      guard (n.int("axis") ?? -1) == -1 || n.int("axis") == x.ndim - 1 else {
+        throw GraphError.badAttribute(node: n.name, "LayerNorm axis \(n.int("axis") ?? 0)")
+      }
+      // stash_type=1: statistics in fp32, like the ONNX reference.
+      let y = MLXFast.layerNorm(x.asType(.float32), weight: optionalInput(1)?.asType(.float32),
+                                bias: optionalInput(2)?.asType(.float32), eps: n.float("epsilon") ?? 1e-5)
+      return [y.asType(x.dtype)]
+
+    case "Conv":
+      let x = try input(0), w = try input(1)
+      guard x.ndim == 4 else { throw GraphError.badAttribute(node: n.name, "only 2D Conv") }
+      let pads = n.ints("pads") ?? [0, 0, 0, 0]
+      guard pads.count == 4, pads[0] == pads[2], pads[1] == pads[3] else {
+        throw GraphError.badAttribute(node: n.name, "asymmetric pads \(pads)")
+      }
+      if let ap = n.string("auto_pad"), !ap.isEmpty, ap != "NOTSET", ap != "()" {
+        throw GraphError.badAttribute(node: n.name, "auto_pad \(ap)")
+      }
+      let s = n.ints("strides") ?? [1, 1], d = n.ints("dilations") ?? [1, 1]
+      var y = conv2d(x.transposed(0, 2, 3, 1), w, stride: .init((s[0], s[1])), padding: .init((pads[0], pads[1])),
+                     dilation: .init((d[0], d[1])), groups: n.int("group") ?? 1)
+      if let b = optionalInput(2) { y = y + b }
+      return [y.transposed(0, 3, 1, 2)]
+
+    default:
+      throw GraphError.unsupportedOp(n.op)
+    }
+  }
+
+  static func onnxDType(_ t: Int) -> DType? {
+    switch t {
+    case 1: .float32
+    case 2: .uint8
+    case 3: .int8
+    case 6: .int32
+    case 7: .int64
+    case 9: .bool
+    case 10: .float16
+    case 16: .bfloat16
+    default: nil
+    }
+  }
+
+  static func broadcastShape(_ a: [Int], _ b: [Int]) -> [Int] {
+    let n = max(a.count, b.count)
+    let pa = Array(repeating: 1, count: n - a.count) + a
+    let pb = Array(repeating: 1, count: n - b.count) + b
+    return zip(pa, pb).map { $0 == 1 ? $1 : ($1 == 1 ? $0 : max($0, $1)) }
+  }
+}

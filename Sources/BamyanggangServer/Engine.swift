@@ -1,0 +1,145 @@
+import Foundation
+import MLX
+import BamyanggangCore
+import BamyanggangProtocol
+
+/// Point-in-time view of the engine for the UI.
+public struct EngineStatus: Sendable, Equatable {
+  public var modelCheckpoint = ""
+  public var backend = ""
+  public var requests = 0
+  public var errors = 0
+  public var lastRequest: Date?
+  public var lastClient: String?
+  public var sequenceId: Int?
+  public var warm = false
+  public var historyFrames = 0
+  public var warmupFrames = 0
+  public var inferP50Ms: Double?
+  public var inferP99Ms: Double?
+  /// Most recent inference times, oldest first (for the dashboard chart).
+  public var recentLatencyMs: [Double] = []
+
+  public init() {}
+}
+
+/// Serializes all MLX work and owns the sequence -> session map.
+public actor Engine {
+  public static let modelName = "driving_policy"
+  /// A single comma drives one sequence at a time; keep a couple around for reconnect overlap.
+  private static let maxSessions = 2
+  private static let latencyWindow = 200
+
+  private let model: DrivingModel
+  private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
+  private var status = EngineStatus()
+  private var latencies: [Double] = []
+
+  let inputs: [TensorMetadata]
+  let outputs: [TensorMetadata]
+
+  /// Loads `graph.json` + `weights.safetensors` from `modelDirectory` (see tools/onnx2mlx.py).
+  public init(modelDirectory: URL) throws {
+    model = try DrivingModel(directory: modelDirectory)
+    // Same names/shapes as the non-state inputs of openpilot's stateful driving ONNX;
+    // state_* tensors stay on the server (Triton-style implicit sequence state).
+    inputs = try model.inputs.map { spec in
+      guard let dt = Datatype(numpy: spec.dtype) else { throw InferError.missingInput("unsupported dtype \(spec.dtype)") }
+      return TensorMetadata(name: spec.name, datatype: dt, shape: spec.shape)
+    }
+    outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, model.outputSize])]
+    status.modelCheckpoint = model.metadata.modelCheckpoint
+    status.backend = "mlx"
+    status.warmupFrames = model.warmupFrames
+  }
+
+  /// Runs throwaway steps so MLX traces/compiles the graph before the first real request,
+  /// which would otherwise blow the client's per-frame deadline.
+  public func warmup() {
+    let session = Session(model: model)
+    let frame = Dictionary(uniqueKeysWithValues: model.inputs.map {
+      ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
+    })
+    for i in 0..<3 { _ = session.step(frame, seq: i, start: i == 0) }
+  }
+
+  public func snapshot() -> EngineStatus {
+    var s = status
+    s.recentLatencyMs = Array(latencies.suffix(120))
+    if !latencies.isEmpty {
+      let sorted = latencies.sorted()
+      s.inferP50Ms = sorted[sorted.count / 2]
+      s.inferP99Ms = sorted[min(sorted.count - 1, sorted.count * 99 / 100)]
+    }
+    return s
+  }
+
+  func recordError() {
+    status.errors += 1
+  }
+
+  func modelMetadata() throws -> ModelMetadataResponse {
+    let slices = String(decoding: try JSONEncoder().encode(model.metadata.outputSlices), as: UTF8.self)
+    return ModelMetadataResponse(
+      name: Self.modelName, versions: ["1"], platform: "mlx", inputs: inputs, outputs: outputs,
+      parameters: [
+        "model_checkpoint": .string(model.metadata.modelCheckpoint),
+        "output_slices": .string(slices),
+        "warmup_frames": .int(model.warmupFrames),
+        "stateful": .bool(true),
+      ])
+  }
+
+  func infer(_ req: DecodedInferRequest, client: String?) throws -> (InferResponse, [String: [Float]]) {
+    let t0 = DispatchTime.now().uptimeNanoseconds
+    var frame: [String: MLXArray] = [:]
+    for (meta, spec) in zip(inputs, model.inputs) {
+      frame[meta.name] = MLXArray(try req.tensor(meta), spec.shape, dtype: DrivingModel.dtype(spec.dtype))
+    }
+
+    let params = req.request.parameters ?? [:]
+    let sequenceId = params["sequence_id"]?.int ?? 0
+    let start = params["sequence_start"]?.bool ?? false
+    let session = self.session(for: sequenceId, start: start)
+    let result = session.step(frame, seq: req.request.id.flatMap(Int.init), start: start)
+    if params["sequence_end"]?.bool == true { sessions[sequenceId] = nil }
+
+    let micros = (DispatchTime.now().uptimeNanoseconds - t0) / 1000
+    latencies.append(Double(micros) / 1000)
+    if latencies.count > Self.latencyWindow { latencies.removeFirst(latencies.count - Self.latencyWindow) }
+    status.requests += 1
+    status.lastRequest = Date()
+    status.lastClient = client
+    status.sequenceId = sequenceId
+    status.warm = result.warm
+    status.historyFrames = result.historyFrames
+    if result.nonFinite { status.errors += 1 }
+
+    let response = InferResponse(
+      modelName: Self.modelName, id: req.request.id,
+      parameters: [
+        "sequence_warm": .bool(result.warm),
+        "history_frames": .int(result.historyFrames),
+        "non_finite": .bool(result.nonFinite),
+        "infer_us": .int(Int(micros)),
+      ],
+      outputs: [InferOutputTensor(name: "outputs", shape: [1, result.outputs.count], datatype: .fp32,
+                                  data: req.wantsBinary("outputs") ? nil : result.outputs)])
+    return (response, req.wantsBinary("outputs") ? ["outputs": result.outputs] : [:])
+  }
+
+  private func session(for id: Int, start: Bool) -> Session {
+    let now = DispatchTime.now().uptimeNanoseconds
+    if !start, let existing = sessions[id] {
+      sessions[id]?.lastUsed = now
+      return existing.session
+    }
+    if sessions[id] == nil, sessions.count >= Self.maxSessions,
+       let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+      sessions[oldest.key] = nil
+    }
+    let session = Session(model: model)
+    sessions[id] = (session, now)
+    return session
+  }
+}

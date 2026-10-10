@@ -1,0 +1,11 @@
+.build/
+.swiftpm/*
+!.swiftpm/xcode/
+.swiftpm/xcode/*
+!.swiftpm/xcode/package.xcworkspace/
+xcuserdata/
+DerivedData/
+.DS_Store
+*.profraw
+Models/
+__pycache__/

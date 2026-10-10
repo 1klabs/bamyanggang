@@ -1,0 +1,155 @@
+import Foundation
+import Logging
+import Observation
+import SwiftUI
+import BamyanggangCore
+import BamyanggangServer
+
+@MainActor
+@Observable
+final class ServerController {
+  enum State: Equatable {
+    case stopped
+    case starting
+    case running
+    case failed(String)
+  }
+
+  private(set) var state: State = .stopped
+  private(set) var status = EngineStatus()
+  private(set) var addresses: [LocalAddress] = []
+  /// Requests per second, smoothed.
+  private(set) var requestRate: Double = 0
+  private var lastRequestCount = 0
+  let device = MLXRuntime.deviceDescription
+
+  var port: Int {
+    didSet { UserDefaults.standard.set(port, forKey: "port") }
+  }
+  var autoStart: Bool {
+    didSet { UserDefaults.standard.set(autoStart, forKey: "autoStart") }
+  }
+  var modelPath: String {
+    didSet { UserDefaults.standard.set(modelPath, forKey: "modelPath") }
+  }
+  var preventSleep: Bool {
+    didSet {
+      UserDefaults.standard.set(preventSleep, forKey: "preventSleep")
+      updateSleepAssertion()
+    }
+  }
+
+  private var serverTask: Task<Void, Never>?
+  private var pollTask: Task<Void, Never>?
+  private var engine: Engine?
+  private let sleepAssertion = SleepAssertion(reason: "bamyanggang is serving the driving model")
+
+  init() {
+    let defaults = UserDefaults.standard
+    defaults.register(defaults: ["port": 8000, "autoStart": true, "preventSleep": true,
+                                 "modelPath": Self.defaultModelPath])
+    port = defaults.integer(forKey: "port")
+    modelPath = defaults.string(forKey: "modelPath") ?? Self.defaultModelPath
+    autoStart = defaults.bool(forKey: "autoStart")
+    preventSleep = defaults.bool(forKey: "preventSleep")
+    refreshAddresses()
+    startPolling()
+    if autoStart { start() }
+  }
+
+  var isRunning: Bool { state == .running || state == .starting }
+
+  /// Has the comma talked to us in the last second?
+  var isServing: Bool {
+    state == .running && (status.lastRequest.map { Date().timeIntervalSince($0) < 1 } ?? false)
+  }
+
+  var stateDescription: String {
+    switch state {
+    case .stopped: "Stopped"
+    case .starting: "Starting…"
+    case .running:
+      if let last = status.lastRequest, Date().timeIntervalSince(last) < 1 {
+        status.warm ? "Serving (warm)" : "Serving (warming \(status.historyFrames)/\(status.warmupFrames))"
+      } else {
+        "Waiting for comma"
+      }
+    case .failed(let msg): "Failed: \(msg)"
+    }
+  }
+
+  var menuBarSymbol: String {
+    switch state {
+    case .running where status.lastRequest.map { Date().timeIntervalSince($0) < 1 } ?? false: "bolt.horizontal.circle.fill"
+    case .running, .starting: "bolt.horizontal.circle"
+    case .stopped: "moon.zzz"
+    case .failed: "exclamationmark.triangle"
+    }
+  }
+
+  func toggle() {
+    isRunning ? stop() : start()
+  }
+
+  static let defaultModelPath = URL.applicationSupportDirectory.appending(path: "Bamyanggang/big_driving").path
+
+  func start() {
+    guard !isRunning else { return }
+    state = .starting
+    let port = port
+    let modelDirectory = URL(fileURLWithPath: modelPath)
+    var logger = Logger(label: "bamyanggang")
+    logger.logLevel = .info
+    serverTask = Task.detached { [weak self] in
+      do {
+        // ~760MB of weights; load off the main actor.
+        let engine = try Engine(modelDirectory: modelDirectory)
+        await MainActor.run { self?.engine = engine }
+        try await Server.run(engine: engine, host: "0.0.0.0", port: port, logger: logger) {
+          await MainActor.run { self?.state = .running }
+        }
+        await MainActor.run { self?.state = .stopped }
+      } catch is CancellationError {
+        await MainActor.run { self?.state = .stopped }
+      } catch {
+        await MainActor.run { self?.state = .failed("\(error)") }
+      }
+      await MainActor.run { self?.updateSleepAssertion() }
+    }
+    updateSleepAssertion()
+  }
+
+  func stop() {
+    serverTask?.cancel()
+    serverTask = nil
+    state = .stopped
+    updateSleepAssertion()
+  }
+
+  func refreshAddresses() {
+    addresses = NetworkInfo.localIPv4()
+  }
+
+  private func startPolling() {
+    pollTask = Task { [weak self] in
+      var tick = 0
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let self else { return }
+        if let engine = self.engine {
+          let snapshot = await engine.snapshot()
+          let instant = Double(max(0, snapshot.requests - self.lastRequestCount)) / 0.5
+          self.lastRequestCount = snapshot.requests
+          self.requestRate = self.requestRate * 0.6 + instant * 0.4
+          if snapshot != self.status { self.status = snapshot }
+        }
+        tick += 1
+        if tick % 10 == 0 { self.refreshAddresses() }  // hotspot / cable changes
+      }
+    }
+  }
+
+  private func updateSleepAssertion() {
+    sleepAssertion.isHeld = preventSleep && isRunning
+  }
+}

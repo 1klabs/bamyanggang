@@ -1,0 +1,68 @@
+import Foundation
+import Testing
+@testable import BamyanggangProtocol
+
+private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Data, Int) {
+  let header = try JSONEncoder().encode(request)
+  return (blobs.reduce(header, +), header.count)
+}
+
+@Test func decodesBinaryTensorsInDeclaredOrder() throws {
+  let img = Data((0..<12).map(UInt8.init))
+  let floats: [Float] = [1, -2.5]
+  let floatBytes = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+  let req = InferRequest(id: "7", parameters: ["sequence_id": .int(42), "sequence_start": .bool(true)], inputs: [
+    InferInputTensor(name: "img", shape: [1, 3, 4], datatype: .uint8, parameters: ["binary_data_size": .int(12)]),
+    InferInputTensor(name: "action_t", shape: [1, 2], datatype: .fp32, parameters: ["binary_data_size": .int(8)]),
+  ], outputs: [RequestedOutput(name: "outputs", parameters: ["binary_data": .bool(true)])])
+  let (body, headerLen) = try binaryBody(req, [img, floatBytes])
+
+  let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
+  #expect(decoded.request.parameters?["sequence_id"]?.int == 42)
+  #expect(decoded.request.parameters?["sequence_start"]?.bool == true)
+  #expect(try decoded.tensor(TensorMetadata(name: "img", datatype: .uint8, shape: [1, 3, 4])) == img)
+  #expect(try decoded.floats(TensorMetadata(name: "action_t", datatype: .fp32, shape: [1, 2])) == floats)
+  #expect(decoded.wantsBinary("outputs"))
+}
+
+@Test func decodesJsonData() throws {
+  let req = InferRequest(inputs: [InferInputTensor(name: "action_t", shape: [1, 2], datatype: .fp32, data: [0.25, 0.5])])
+  let decoded = try DecodedInferRequest.decode(body: try JSONEncoder().encode(req), headerLength: nil)
+  #expect(try decoded.floats(TensorMetadata(name: "action_t", datatype: .fp32, shape: [1, 2])) == [0.25, 0.5])
+  #expect(!decoded.wantsBinary("outputs"))
+}
+
+@Test func rejectsSizeAndShapeMismatches() throws {
+  let req = InferRequest(inputs: [
+    InferInputTensor(name: "img", shape: [1, 4], datatype: .uint8, parameters: ["binary_data_size": .int(4)]),
+  ])
+  let (body, headerLen) = try binaryBody(req, [Data(count: 4)])
+  let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
+  #expect(throws: InferError.shapeMismatch(name: "img", expected: [1, 8], got: [1, 4])) {
+    try decoded.tensor(TensorMetadata(name: "img", datatype: .uint8, shape: [1, 8]))
+  }
+  #expect(throws: InferError.trailingBytes(2)) {
+    try DecodedInferRequest.decode(body: body + Data(count: 2), headerLength: headerLen)
+  }
+  #expect(throws: InferError.binarySizeMismatch(name: "img", expected: 4, got: 3)) {
+    try DecodedInferRequest.decode(body: body.dropLast(), headerLength: headerLen)
+  }
+}
+
+@Test func sequenceIdAcceptsStrings() throws {
+  let json = #"{"parameters":{"sequence_id":"123"},"inputs":[]}"#
+  let decoded = try DecodedInferRequest.decode(body: Data(json.utf8), headerLength: nil)
+  #expect(decoded.request.parameters?["sequence_id"]?.int == 123)
+}
+
+@Test func encodesBinaryOutputAfterHeader() throws {
+  let values: [Float] = [1, 2, 3]
+  let response = InferResponse(modelName: "m", id: "1", parameters: ["sequence_warm": .bool(true)],
+                               outputs: [InferOutputTensor(name: "outputs", shape: [1, 3], datatype: .fp32)])
+  let (body, headerLen) = try InferResponseEncoder.encode(response, binary: ["outputs": values])
+  let headerLength = try #require(headerLen)
+  let header = try JSONDecoder().decode(InferResponse.self, from: body.prefix(headerLength))
+  #expect(header.outputs[0].parameters?["binary_data_size"]?.int == 12)
+  let tail = body.dropFirst(headerLength)
+  #expect(tail.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } == values)
+}
