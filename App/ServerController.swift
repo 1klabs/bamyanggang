@@ -79,12 +79,7 @@ final class ServerController {
   }
 
   var menuBarSymbol: String {
-    switch state {
-    case .running where status.lastRequest.map { Date().timeIntervalSince($0) < 1 } ?? false: "bolt.horizontal.circle.fill"
-    case .running, .starting: "bolt.horizontal.circle"
-    case .stopped: "moon.zzz"
-    case .failed: "exclamationmark.triangle"
-    }
+    state == .running ? "steeringwheel.circle.fill" : "steeringwheel.circle"
   }
 
   func toggle() {
