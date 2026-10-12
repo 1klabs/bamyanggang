@@ -80,8 +80,8 @@ final class ServerController {
 
   var menuBarSymbol: String {
     switch state {
-    case .running: "steeringwheel.circle.fill"
-    case .starting: "steeringwheel.circle"
+    case .running: "steeringwheel"
+    case .starting: "steeringwheel.slash"
     case .stopped: "moon.zzz"
     case .failed: "steeringwheel.exclamationmark"
     }
