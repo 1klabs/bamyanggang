@@ -165,7 +165,7 @@ private struct NetworkPane: View {
             .buttonStyle(.borderless)
         }
       } footer: {
-        Text("With a USB-C cable, turn on USB network on the comma and leave its GPU on LAN server empty. Over Wi-Fi, enter one of these addresses there instead.")
+        Text("With a USB-C cable, turn on Settings → lan gpu → usb network on the comma and leave server empty. Over Wi-Fi, enter one of these addresses as the server instead.")
       }
     }
     .formStyle(.grouped)

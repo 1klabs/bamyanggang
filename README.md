@@ -26,7 +26,7 @@ comma (modeld)                                      Mac (Bamyanggang.app)
   `parameters` so the device parses outputs with its existing `Parser`.
 
 Device side: openpilot branch `feature/gpu-on-lan` (`selfdrive/modeld/gpu_on_lan.py`,
-Settings → Device → GPU on LAN on both mici and tici UIs).
+Settings → lan gpu on both mici and tici UIs).
 
 ## Model
 
