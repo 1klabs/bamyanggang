@@ -79,7 +79,12 @@ final class ServerController {
   }
 
   var menuBarSymbol: String {
-    state == .running ? "steeringwheel.circle.fill" : "steeringwheel.circle"
+    switch state {
+    case .running: "steeringwheel.circle.fill"
+    case .starting: "steeringwheel.circle"
+    case .stopped: "moon.zzz"
+    case .failed: "steeringwheel.exclamationmark"
+    }
   }
 
   func toggle() {
