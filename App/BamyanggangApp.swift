@@ -35,6 +35,7 @@ private func menuBarImage(_ symbol: String) -> NSImage {
 private struct MenuContent: View {
   let server: ServerController
   @Environment(\.openWindow) private var openWindow
+  @Environment(\.openSettings) private var openSettings
 
   var body: some View {
     Text(server.stateDescription)
@@ -47,8 +48,14 @@ private struct MenuContent: View {
       openWindow(id: "dashboard")
       NSApp.activate()
     }
-    SettingsLink {
-      Text("Settings…")
+    Button("Settings…") {
+      // a menu bar app is not active when its menu is used; without a window of ours already up,
+      // SettingsLink opens Settings behind the frontmost app
+      NSApp.activate()
+      openSettings()
+      DispatchQueue.main.async {
+        NSApp.windows.first { $0.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" }?.makeKeyAndOrderFront(nil)
+      }
     }
     .keyboardShortcut(",")
     Divider()
