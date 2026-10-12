@@ -8,7 +8,7 @@ struct BamyanggangApp: App {
     MenuBarExtra {
       MenuContent(server: server)
     } label: {
-      Image(systemName: server.menuBarSymbol)
+      Image(nsImage: menuBarImage(server.menuBarSymbol))
     }
 
     Window("Bamyanggang", id: "dashboard") {
@@ -22,6 +22,14 @@ struct BamyanggangApp: App {
       SettingsView(server: server)
     }
   }
+}
+
+/// MenuBarExtra draws SwiftUI symbols at 13pt, a size smaller than the status items next to it.
+private func menuBarImage(_ symbol: String) -> NSImage {
+  let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Bamyanggang")?
+    .withSymbolConfiguration(.init(pointSize: 16, weight: .regular)) ?? NSImage()
+  image.isTemplate = true
+  return image
 }
 
 private struct MenuContent: View {
