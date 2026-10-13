@@ -87,13 +87,13 @@ private struct SummaryBar: View {
     case .starting: "Starting"
     case .failed: "Failed"
     case .running:
-      server.isServing ? (server.status.warm ? "Serving" : "Warming") : "Idle"
+      server.isServing ? "Serving" : "Idle"
     }
   }
 
   private var statusColor: Color? {
     switch server.state {
-    case .running where server.isServing: server.status.warm ? .green : .orange
+    case .running where server.isServing: .green
     case .failed: .red
     default: nil
     }
@@ -220,15 +220,8 @@ private struct SessionInfo: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Session").font(.headline)
       LabeledContent("Client", value: server.status.lastClient ?? "—")
-      LabeledContent("Model state") {
-        if server.status.warm {
-          Text("Warm")
-        } else {
-          ProgressView(value: Double(min(server.status.historyFrames, server.status.warmupFrames)),
-                       total: Double(max(server.status.warmupFrames, 1)))
-            .frame(width: 110)
-        }
-      }
+      LabeledContent("Model", value: server.status.ready ? "Ready" : "Loading")
+      LabeledContent("History", value: server.status.historyFrames > 0 ? "\(server.status.historyFrames.formatted()) frames" : "—")
       LabeledContent("Backend", value: "MLX \(server.device)")
       LabeledContent("Checkpoint") {
         Text(server.status.modelCheckpoint.split(separator: "/").last.map(String.init) ?? "—")

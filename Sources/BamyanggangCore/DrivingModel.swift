@@ -10,7 +10,6 @@ public final class DrivingModel {
   public let outputSize: Int
   public let metadata: GraphMetadata
   /// Frames after a reset until every state queue holds only real data.
-  public let warmupFrames: Int
 
   private let compiled: ([MLXArray]) -> [MLXArray]
   private let feedOrder: [String]
@@ -23,7 +22,6 @@ public final class DrivingModel {
     states = spec.inputs.filter { $0.name.hasPrefix("state_") }
     metadata = spec.metadata
     outputSize = spec.outputs.first { $0.name == "outputs" }?.shape.last ?? 0
-    warmupFrames = states.map { $0.shape.count > 1 && $0.shape[0] <= 8 ? $0.shape[1] : $0.shape[0] }.max() ?? 0
 
     feedOrder = (inputs + states).map(\.name)
     resultOrder = ["outputs"] + states.map { "next_\($0.name)" }

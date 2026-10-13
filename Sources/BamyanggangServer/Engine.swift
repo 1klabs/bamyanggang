@@ -15,9 +15,9 @@ public struct EngineStatus: Sendable, Equatable {
   public var lastRequest: Date?
   public var lastClient: String?
   public var sequenceId: Int?
-  public var warm = false
+  /// loaded and warmed up (graph compiled), set before the server listens
+  public var ready = false
   public var historyFrames = 0
-  public var warmupFrames = 0
   public var inferP50Ms: Double?
   public var inferP99Ms: Double?
   /// Most recent inference times, oldest first (for the dashboard chart).
@@ -62,7 +62,6 @@ public actor Engine {
     outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, model.outputSize])]
     status.modelCheckpoint = model.metadata.modelCheckpoint
     status.backend = "mlx"
-    status.warmupFrames = model.warmupFrames
   }
 
   /// Runs throwaway steps so MLX traces/compiles the graph before the first real request,
@@ -73,6 +72,7 @@ public actor Engine {
       ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
     })
     for i in 0..<3 { _ = session.step(frame, seq: i, start: i == 0) }
+    status.ready = true
   }
 
   public func snapshot() -> EngineStatus {
@@ -100,7 +100,6 @@ public actor Engine {
     var parameters: [String: Parameter] = [
       "model_checkpoint": .string(model.metadata.modelCheckpoint),
       "output_slices": .string(slices),
-      "warmup_frames": .int(model.warmupFrames),
       "stateful": .bool(true),
     ]
     if let name = model.metadata.modelName {
@@ -133,14 +132,12 @@ public actor Engine {
     status.lastRequest = Date()
     status.lastClient = client
     status.sequenceId = sequenceId
-    status.warm = result.warm
     status.historyFrames = result.historyFrames
     if result.nonFinite { status.errors += 1 }
 
     let response = InferResponse(
       modelName: Self.modelName, id: req.request.id,
       parameters: [
-        "sequence_warm": .bool(result.warm),
         "history_frames": .int(result.historyFrames),
         "non_finite": .bool(result.nonFinite),
         "infer_us": .int(Int(micros)),

@@ -113,7 +113,6 @@ private struct ModelPane: View {
             .help(server.status.modelCheckpoint)
             .textSelection(.enabled)
         }
-        LabeledContent("Warm-up", value: server.status.warmupFrames > 0 ? "\(server.status.warmupFrames) frames" : "—")
         LabeledContent("Device", value: server.device)
       }
     }

@@ -76,7 +76,7 @@ final class ServerController {
     case .starting: "Starting…"
     case .running:
       if let last = status.lastRequest, Date().timeIntervalSince(last) < 1 {
-        status.warm ? "Serving (warm)" : "Serving (warming \(status.historyFrames)/\(status.warmupFrames))"
+        "Serving"
       } else {
         "Waiting for comma"
       }

@@ -57,7 +57,7 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
 
 @Test func encodesBinaryOutputAfterHeader() throws {
   let values: [Float] = [1, 2, 3]
-  let response = InferResponse(modelName: "m", id: "1", parameters: ["sequence_warm": .bool(true)],
+  let response = InferResponse(modelName: "m", id: "1", parameters: ["history_frames": .int(3)],
                                outputs: [InferOutputTensor(name: "outputs", shape: [1, 3], datatype: .fp32)])
   let (body, headerLen) = try InferResponseEncoder.encode(response, binary: ["outputs": values])
   let headerLength = try #require(headerLen)

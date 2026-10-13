@@ -3,7 +3,6 @@ import MLX
 
 public struct StepResult: Sendable {
   public var outputs: [Float]      // empty when non-finite
-  public var warm: Bool
   public var historyFrames: Int
   public var nonFinite: Bool
 }
@@ -43,11 +42,10 @@ public final class Session {
       // A poisoned feature queue would propagate forever; start over.
       reset()
       lastSeq = nil
-      return StepResult(outputs: [], warm: false, historyFrames: 0, nonFinite: true)
+      return StepResult(outputs: [], historyFrames: 0, nonFinite: true)
     }
     state = next
     framesSinceReset += 1
-    return StepResult(outputs: outputs, warm: framesSinceReset >= model.warmupFrames,
-                      historyFrames: framesSinceReset, nonFinite: false)
+    return StepResult(outputs: outputs, historyFrames: framesSinceReset, nonFinite: false)
   }
 }
