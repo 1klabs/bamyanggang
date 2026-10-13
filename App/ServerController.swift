@@ -21,6 +21,10 @@ final class ServerController {
   /// Requests per second, smoothed.
   private(set) var requestRate: Double = 0
   private var lastRequestCount = 0
+  /// Mbit/s of infer bodies, received / sent, smoothed like the request rate
+  private(set) var mbpsIn: Double = 0
+  private(set) var mbpsOut: Double = 0
+  private var lastBytes = (in: 0, out: 0)
   let device = MLXRuntime.deviceDescription
 
   var port: Int {
@@ -141,6 +145,10 @@ final class ServerController {
           let instant = Double(max(0, snapshot.requests - self.lastRequestCount)) / 0.5
           self.lastRequestCount = snapshot.requests
           self.requestRate = self.requestRate * 0.6 + instant * 0.4
+          let mbps = { (now: Int, last: Int) in Double(max(0, now - last)) * 8 / 0.5 / 1e6 }
+          self.mbpsIn = self.mbpsIn * 0.6 + mbps(snapshot.bytesIn, self.lastBytes.in) * 0.4
+          self.mbpsOut = self.mbpsOut * 0.6 + mbps(snapshot.bytesOut, self.lastBytes.out) * 0.4
+          self.lastBytes = (snapshot.bytesIn, snapshot.bytesOut)
           if snapshot != self.status { self.status = snapshot }
         }
         tick += 1

@@ -54,11 +54,13 @@ public enum Server {
     router.post("/v2/models/{model}/infer") { request, ctx -> Response in
       try checkModel(ctx)
       let body = Data(buffer: try await request.body.collect(upTo: maxBody))
+      await engine.recordTraffic(in: body.count, out: 0)
       let headerLen = request.headers[headerLength].flatMap(Int.init)
       do {
         let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
         let (response, binary) = try await engine.infer(decoded, client: ctx.remoteAddress?.ipAddress)
         let (out, outHeaderLen) = try InferResponseEncoder.encode(response, binary: binary)
+        await engine.recordTraffic(in: 0, out: out.count)
         var headers: HTTPFields = [.contentType: outHeaderLen == nil ? "application/json" : "application/octet-stream"]
         if let outHeaderLen { headers[headerLength] = String(outHeaderLen) }
         return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: out)))

@@ -8,6 +8,9 @@ public struct EngineStatus: Sendable, Equatable {
   public var modelCheckpoint = ""
   public var backend = ""
   public var requests = 0
+  /// infer request / response bodies, for the bandwidth figure
+  public var bytesIn = 0
+  public var bytesOut = 0
   public var errors = 0
   public var lastRequest: Date?
   public var lastClient: String?
@@ -79,6 +82,11 @@ public actor Engine {
 
   func recordError() {
     status.errors += 1
+  }
+
+  func recordTraffic(in received: Int, out sent: Int) {
+    status.bytesIn += received
+    status.bytesOut += sent
   }
 
   func modelMetadata() throws -> ModelMetadataResponse {

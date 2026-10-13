@@ -64,6 +64,8 @@ private struct SummaryBar: View {
       Divider()
       figure("Rate", server.isServing ? String(format: "%.1f Hz", server.requestRate) : "—")
       Divider()
+      figure("Bandwidth", server.isServing ? String(format: "↓%.1f ↑%.1f Mbps", server.mbpsIn, server.mbpsOut) : "—")
+      Divider()
       figure("Frames", server.status.requests.formatted())
       Divider()
       figure("Errors", "\(server.status.errors)", color: server.status.errors > 0 ? .red : nil)
