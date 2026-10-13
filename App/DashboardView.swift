@@ -2,9 +2,6 @@ import Charts
 import SwiftUI
 import BamyanggangServer
 
-/// Per-frame budget on the comma: submit -> collect (see gpu_on_lan.BUDGET_S).
-private let budgetMs = 40.0
-
 struct DashboardView: View {
   let server: ServerController
 
@@ -61,9 +58,9 @@ private struct SummaryBar: View {
     HStack(spacing: 0) {
       figure("Status", status, color: statusColor)
       Divider()
-      figure("p50", ms(server.status.inferP50Ms), color: latencyColor(server.status.inferP50Ms))
+      figure("p50", ms(server.status.inferP50Ms))
       Divider()
-      figure("p99", ms(server.status.inferP99Ms), color: latencyColor(server.status.inferP99Ms))
+      figure("p99", ms(server.status.inferP99Ms))
       Divider()
       figure("Rate", server.isServing ? String(format: "%.1f Hz", server.requestRate) : "—")
       Divider()
@@ -106,11 +103,6 @@ private struct SummaryBar: View {
   }
 
   private func ms(_ v: Double?) -> String { v.map { String(format: "%.1f ms", $0) } ?? "—" }
-
-  private func latencyColor(_ v: Double?) -> Color? {
-    guard let v else { return nil }
-    return v < budgetMs * 0.875 ? nil : v < budgetMs ? .orange : .red
-  }
 }
 
 // MARK: - Chart
@@ -124,15 +116,9 @@ private struct LatencyChart: View {
         LineMark(x: .value("Frame", i), y: .value("Latency (ms)", v))
           .foregroundStyle(Color.accentColor)
       }
-      RuleMark(y: .value("Budget", budgetMs))
-        .foregroundStyle(.secondary)
-        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        .annotation(position: .top, alignment: .trailing) {
-          Text("Budget").font(.caption2).foregroundStyle(.secondary)
-        }
     }
     .chartXScale(domain: 0...max(119, samples.count - 1))
-    .chartYScale(domain: 0...max(budgetMs * 1.25, (samples.max() ?? 0) * 1.1))
+    .chartYScale(domain: 0...max(10, (samples.max() ?? 0) * 1.1))
     .chartXAxis(.hidden)
     .chartYAxis {
       AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
