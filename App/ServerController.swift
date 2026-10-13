@@ -25,6 +25,8 @@ final class ServerController {
   private(set) var mbpsIn: Double = 0
   private(set) var mbpsOut: Double = 0
   private var lastBytes = (in: 0, out: 0)
+  /// one sample per poll (0.5s), oldest first, for the bandwidth chart
+  private(set) var recentMbps: [(in: Double, out: Double)] = []
   let device = MLXRuntime.deviceDescription
 
   var port: Int {
@@ -149,6 +151,7 @@ final class ServerController {
           self.mbpsIn = self.mbpsIn * 0.6 + mbps(snapshot.bytesIn, self.lastBytes.in) * 0.4
           self.mbpsOut = self.mbpsOut * 0.6 + mbps(snapshot.bytesOut, self.lastBytes.out) * 0.4
           self.lastBytes = (snapshot.bytesIn, snapshot.bytesOut)
+          self.recentMbps = (self.recentMbps + [(self.mbpsIn, self.mbpsOut)]).suffix(120)
           if snapshot != self.status { self.status = snapshot }
         }
         tick += 1

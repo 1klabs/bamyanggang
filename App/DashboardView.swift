@@ -10,12 +10,21 @@ struct DashboardView: View {
       SummaryBar(server: server)
       Divider()
       VStack(alignment: .leading, spacing: 20) {
-        GroupBox {
-          LatencyChart(samples: server.status.recentLatencyMs)
-            .frame(height: 170)
-            .padding(6)
-        } label: {
-          Text("Inference Latency")
+        HStack(spacing: 16) {
+          GroupBox {
+            LatencyChart(samples: server.status.recentLatencyMs)
+              .frame(height: 170)
+              .padding(6)
+          } label: {
+            Text("Inference Latency")
+          }
+          GroupBox {
+            BandwidthChart(samples: server.recentMbps)
+              .frame(height: 170)
+              .padding(6)
+          } label: {
+            Text("Bandwidth")
+          }
         }
 
         HStack(alignment: .top, spacing: 24) {
@@ -63,8 +72,6 @@ private struct SummaryBar: View {
       figure("p99", ms(server.status.inferP99Ms))
       Divider()
       figure("Rate", server.isServing ? String(format: "%.1f Hz", server.requestRate) : "—")
-      Divider()
-      figure("Bandwidth", server.isServing ? String(format: "↓%.1f ↑%.1f Mbps", server.mbpsIn, server.mbpsOut) : "—")
       Divider()
       figure("Frames", server.status.requests.formatted())
       Divider()
@@ -131,6 +138,32 @@ private struct LatencyChart: View {
     .overlay {
       if samples.isEmpty {
         Text("No frames yet").foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+private struct BandwidthChart: View {
+  let samples: [(in: Double, out: Double)]
+
+  var body: some View {
+    Chart {
+      ForEach(Array(samples.enumerated()), id: \.offset) { i, s in
+        LineMark(x: .value("Time", i), y: .value("Mbps", s.in), series: .value("Direction", "Received"))
+          .foregroundStyle(by: .value("Direction", "Received"))
+        LineMark(x: .value("Time", i), y: .value("Mbps", s.out), series: .value("Direction", "Sent"))
+          .foregroundStyle(by: .value("Direction", "Sent"))
+      }
+    }
+    .chartForegroundStyleScale(["Received": Color.accentColor, "Sent": Color.secondary])
+    .chartLegend(position: .top, alignment: .leading)
+    .chartXScale(domain: 0...max(119, samples.count - 1))
+    .chartYScale(domain: 0...max(1, (samples.map { max($0.in, $0.out) }.max() ?? 0) * 1.1))
+    .chartXAxis(.hidden)
+    .chartYAxis {
+      AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+        AxisGridLine()
+        AxisValueLabel { if let v = value.as(Double.self) { Text("\(Int(v)) Mbps") } }
       }
     }
   }
