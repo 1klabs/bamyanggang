@@ -26,14 +26,17 @@ public final class Session {
   }
 
   /// - frame: per-frame inputs keyed by name, already shaped/typed per `model.inputs`.
-  /// - seq: client frame counter, if known. Gaps (frames the client skipped while a request
-  ///   was in flight) are tolerated, the same way the on-device model keeps going through
-  ///   dropped camera frames; resetting would cost a full re-warm.
+  /// - seq: client frame counter, if known. The model's history is built at the camera's 20Hz,
+  ///   so a gap (a frame that never arrived) would stretch it: the history starts over instead,
+  ///   and the outputs are cold until it has re-warmed.
   public private(set) var skippedFrames = 0
 
   public func step(_ frame: [String: MLXArray], seq: Int?, start: Bool) -> StepResult {
     if start { reset() }
-    if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
+    if let seq, let lastSeq, !start, seq != lastSeq + 1 {
+      skippedFrames += max(0, seq - lastSeq - 1)
+      reset()
+    }
     lastSeq = seq
 
     let (out, next) = model.step(frame, state: state)
