@@ -12,7 +12,7 @@ public struct StepResult: Sendable {
 public final class Session {
   public let model: DrivingModel
   private var state: [MLXArray]
-  private var lastSeq: Int?
+  public private(set) var lastSeq: Int?
   public private(set) var framesSinceReset = 0
 
   public init(model: DrivingModel) {
@@ -26,17 +26,13 @@ public final class Session {
   }
 
   /// - frame: per-frame inputs keyed by name, already shaped/typed per `model.inputs`.
-  /// - seq: client frame counter, if known. The model's history is built at the camera's 20Hz,
-  ///   so a gap (a frame that never arrived) would stretch it: the history starts over instead,
-  ///   and the outputs are cold until it has re-warmed.
+  /// - seq: client frame counter, if known. A gap (a frame lost on the way) just leaves a hole in
+  ///   the history, like a camera frame modeld drops when a slow model can't keep up.
   public private(set) var skippedFrames = 0
 
   public func step(_ frame: [String: MLXArray], seq: Int?, start: Bool) -> StepResult {
     if start { reset() }
-    if let seq, let lastSeq, !start, seq != lastSeq + 1 {
-      skippedFrames += max(0, seq - lastSeq - 1)
-      reset()
-    }
+    if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
     lastSeq = seq
 
     let (out, next) = model.step(frame, state: state)

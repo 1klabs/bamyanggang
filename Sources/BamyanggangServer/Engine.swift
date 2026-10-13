@@ -29,6 +29,9 @@ public actor Engine {
   /// A single comma drives one sequence at a time; keep a couple around for reconnect overlap.
   private static let maxSessions = 2
   private static let latencyWindow = 200
+  /// The device keeps several requests in flight, so a frame can arrive before the one ahead of
+  /// it; it waits this long for its turn before the missing one counts as lost.
+  private static let reorderWindowNs: UInt64 = 150_000_000
 
   private let model: DrivingModel
   private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
@@ -94,7 +97,8 @@ public actor Engine {
       parameters: parameters)
   }
 
-  func infer(_ req: DecodedInferRequest, client: String?) throws -> (InferResponse, [String: [Float]]) {
+  func infer(_ req: DecodedInferRequest, client: String?) async throws -> (InferResponse, [String: [Float]]) {
+    await waitForTurn(req)
     let t0 = DispatchTime.now().uptimeNanoseconds
     var frame: [String: MLXArray] = [:]
     for (meta, spec) in zip(inputs, model.inputs) {
@@ -130,6 +134,19 @@ public actor Engine {
       outputs: [InferOutputTensor(name: "outputs", shape: [1, result.outputs.count], datatype: .fp32,
                                   data: req.wantsBinary("outputs") ? nil : result.outputs)])
     return (response, req.wantsBinary("outputs") ? ["outputs": result.outputs] : [:])
+  }
+
+  /// Holds a frame (actor reentrancy lets the others in) until its sequence has stepped the frame
+  /// before it, or its sequence's first frame has arrived.
+  private func waitForTurn(_ req: DecodedInferRequest) async {
+    let params = req.request.parameters ?? [:]
+    guard params["sequence_start"]?.bool != true, let seq = req.request.id.flatMap(Int.init) else { return }
+    let id = params["sequence_id"]?.int ?? 0
+    let deadline = DispatchTime.now().uptimeNanoseconds + Self.reorderWindowNs
+    while DispatchTime.now().uptimeNanoseconds < deadline {
+      if let last = sessions[id]?.session.lastSeq, seq <= last + 1 { return }
+      try? await Task.sleep(nanoseconds: 500_000)
+    }
   }
 
   private func session(for id: Int, start: Bool) -> Session {
