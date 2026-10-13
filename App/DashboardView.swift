@@ -204,7 +204,7 @@ private struct AddressList: View {
       }
       .tableStyle(.bordered(alternatesRowBackgrounds: true))
       .frame(minHeight: 96, maxHeight: 140)
-      Text("Over a USB-C cable the comma finds this Mac by itself: on the comma, turn on Settings → lan gpu → usb network and leave server empty. Over Wi-Fi, enter one of these addresses as the server instead.")
+      Text("Wired: a USB Ethernet adapter on the comma, an Ethernet cable to this Mac, Settings → lan gpu → usb network on, server empty; the comma finds this Mac by itself. Over Wi-Fi, enter one of these addresses as the server instead.")
         .font(.caption)
         .foregroundStyle(.secondary)
     }
