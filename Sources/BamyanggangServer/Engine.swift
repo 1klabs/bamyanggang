@@ -45,8 +45,14 @@ public actor Engine {
   let outputs: [TensorMetadata]
 
   /// Loads `graph.json` + `weights.safetensors` from `modelDirectory` (see tools/onnx2mlx.py).
+  /// Memory to keep wired (resident) while serving: the weights, plus as much again for
+  /// activations, the model state and MLX's buffer cache.
+  public nonisolated let residentBytes: Int
+
   public init(modelDirectory: URL) throws {
     model = try DrivingModel(directory: modelDirectory)
+    let weights = modelDirectory.appendingPathComponent("weights.safetensors")
+    residentBytes = 2 * ((try? FileManager.default.attributesOfItem(atPath: weights.path)[.size] as? Int) ?? 0)
     // Same names/shapes as the non-state inputs of openpilot's stateful driving ONNX;
     // state_* tensors stay on the server (Triton-style implicit sequence state).
     inputs = try model.inputs.map { spec in

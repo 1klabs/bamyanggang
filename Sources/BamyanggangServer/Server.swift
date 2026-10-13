@@ -2,6 +2,7 @@ import Foundation
 import HTTPTypes
 import Hummingbird
 import Logging
+import MLX
 import NIOCore
 import BamyanggangProtocol
 
@@ -23,6 +24,13 @@ public enum Server {
   /// Runs until the surrounding task is cancelled. `onRunning` fires once the socket is bound.
   public static func run(engine: Engine, host: String, port: Int, logger: Logger,
                          onRunning: @escaping @Sendable () async -> Void = {}) async throws {
+    // Keep the model wired like it would sit in a GPU's VRAM: MLX's buffers are pageable, and an
+    // idle server would otherwise have its weights compressed or swapped out by the next drive.
+    let wired = WiredMemoryTicket(size: engine.residentBytes, policy: WiredSumPolicy())
+    let limit = await wired.start()
+    logger.info("wired memory limit \(limit >> 20) MB for \(engine.residentBytes >> 20) MB of model")
+    defer { Task { _ = await wired.end() } }
+
     await engine.warmup()
     let app = Application(
       router: router(engine: engine),
