@@ -42,6 +42,7 @@ def main():
   p = argparse.ArgumentParser()
   p.add_argument("onnx", type=Path)
   p.add_argument("out", type=Path)
+  p.add_argument("--name", help='display name reported to the device, e.g. "Cinque Terre Model v2"')
   args = p.parse_args()
 
   model = onnx.load(str(args.onnx))
@@ -68,6 +69,7 @@ def main():
     "nodes": nodes,
     "metadata": {
       "model_checkpoint": props.get("model_checkpoint", ""),
+      **({"model_name": args.name} if args.name else {}),
       "output_slices": {k: [s.start, s.stop] for k, s in pickle.loads(base64.b64decode(props["output_slices"])).items()},
     },
   }

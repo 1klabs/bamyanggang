@@ -22,11 +22,14 @@ public struct TensorSpec: Codable, Sendable, Equatable {
 
 public struct GraphMetadata: Codable, Sendable {
   public var modelCheckpoint: String
+  /// display name, e.g. "Cinque Terre Model v2"; the ONNX doesn't carry one
+  public var modelName: String?
   /// openpilot `output_slices`: name -> [start, stop)
   public var outputSlices: [String: [Int?]]
 
   enum CodingKeys: String, CodingKey {
     case modelCheckpoint = "model_checkpoint"
+    case modelName = "model_name"
     case outputSlices = "output_slices"
   }
 }

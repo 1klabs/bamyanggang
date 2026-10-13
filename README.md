@@ -39,7 +39,8 @@ Checked against tinygrad, i.e. what openpilot runs: outputs within ~0.15% mean a
 # the big model ONNX was removed from openpilot master in 6080cc6168; fetch it from LFS
 git -C <openpilot> show 6080cc6168^:openpilot/selfdrive/modeld/models/big_driving_supercombo.onnx \
   | git -C <openpilot> lfs smudge openpilot/selfdrive/modeld/models/big_driving_supercombo.onnx > Models/big_driving_supercombo.onnx
-uv run --no-project --with onnx==1.19.0 --with numpy==2.3.3 tools/onnx2mlx.py Models/big_driving_supercombo.onnx Models/big_driving
+uv run --no-project --with onnx==1.19.0 --with numpy==2.3.3 tools/onnx2mlx.py Models/big_driving_supercombo.onnx Models/big_driving \
+  --name "Cinque Terre Model v2"
 # optional, for the reference test (needs openpilot master's tinygrad):
 DEV=METAL PYTHONPATH=<openpilot>/tinygrad_repo python tools/make_reference.py Models/big_driving_supercombo.onnx Models/big_driving/reference.safetensors
 ```

@@ -80,14 +80,18 @@ public actor Engine {
 
   func modelMetadata() throws -> ModelMetadataResponse {
     let slices = String(decoding: try JSONEncoder().encode(model.metadata.outputSlices), as: UTF8.self)
+    var parameters: [String: Parameter] = [
+      "model_checkpoint": .string(model.metadata.modelCheckpoint),
+      "output_slices": .string(slices),
+      "warmup_frames": .int(model.warmupFrames),
+      "stateful": .bool(true),
+    ]
+    if let name = model.metadata.modelName {
+      parameters["model_name"] = .string(name)
+    }
     return ModelMetadataResponse(
       name: Self.modelName, versions: ["1"], platform: "mlx", inputs: inputs, outputs: outputs,
-      parameters: [
-        "model_checkpoint": .string(model.metadata.modelCheckpoint),
-        "output_slices": .string(slices),
-        "warmup_frames": .int(model.warmupFrames),
-        "stateful": .bool(true),
-      ])
+      parameters: parameters)
   }
 
   func infer(_ req: DecodedInferRequest, client: String?) throws -> (InferResponse, [String: [Float]]) {
