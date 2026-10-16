@@ -139,15 +139,19 @@ final class ServerController {
   private func startPolling() {
     pollTask = Task { [weak self] in
       var tick = 0
+      var last = ContinuousClock.now
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(500))
         guard let self else { return }
+        let now = ContinuousClock.now
+        let elapsed = max(0.001, Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds))
+        last = now
         if let engine = self.engine {
           let snapshot = await engine.snapshot()
-          let instant = Double(max(0, snapshot.requests - self.lastRequestCount)) / 0.5
+          let instant = Double(max(0, snapshot.requests - self.lastRequestCount)) / elapsed
           self.lastRequestCount = snapshot.requests
           self.requestRate = self.requestRate * 0.6 + instant * 0.4
-          let mbps = { (now: Int, last: Int) in Double(max(0, now - last)) * 8 / 0.5 / 1e6 }
+          let mbps = { (now: Int, last: Int) in Double(max(0, now - last)) * 8 / elapsed / 1e6 }
           self.mbpsIn = self.mbpsIn * 0.6 + mbps(snapshot.bytesIn, self.lastBytes.in) * 0.4
           self.mbpsOut = self.mbpsOut * 0.6 + mbps(snapshot.bytesOut, self.lastBytes.out) * 0.4
           self.lastBytes = (snapshot.bytesIn, snapshot.bytesOut)
