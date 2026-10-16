@@ -43,6 +43,10 @@ public actor Engine {
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
+  /// The output ranges sent to the device, and their output_slices: everything but hidden_state,
+  /// which only feeds the model's own history (kept here), so the device never reads it.
+  private let sentRanges: [Range<Int>]
+  private let sentSlices: [String: [Int?]]
 
   /// Loads `graph.json` + `weights.safetensors` from `modelDirectory` (see tools/onnx2mlx.py).
   /// Memory to keep wired (resident) while serving: the weights, plus as much again for
@@ -59,7 +63,17 @@ public actor Engine {
       guard let dt = Datatype(numpy: spec.dtype) else { throw InferError.missingInput("unsupported dtype \(spec.dtype)") }
       return TensorMetadata(name: spec.name, datatype: dt, shape: spec.shape)
     }
-    outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, model.outputSize])]
+    let size = model.outputSize
+    if let hidden = model.hiddenStateRange {
+      sentRanges = [0..<hidden.lowerBound, hidden.upperBound..<size]
+      sentSlices = model.metadata.outputSlices.filter { $0.key != "hidden_state" }.mapValues { bounds in
+        bounds.map { $0.map { $0 >= hidden.upperBound ? $0 - hidden.count : $0 } }
+      }
+    } else {
+      sentRanges = [0..<size]
+      sentSlices = model.metadata.outputSlices
+    }
+    outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, sentRanges.reduce(0) { $0 + $1.count }])]
     status.modelCheckpoint = model.metadata.modelCheckpoint
     status.backend = "mlx"
   }
@@ -96,7 +110,7 @@ public actor Engine {
   }
 
   func modelMetadata() throws -> ModelMetadataResponse {
-    let slices = String(decoding: try JSONEncoder().encode(model.metadata.outputSlices), as: UTF8.self)
+    let slices = String(decoding: try JSONEncoder().encode(sentSlices), as: UTF8.self)
     var parameters: [String: Parameter] = [
       "model_checkpoint": .string(model.metadata.modelCheckpoint),
       "output_slices": .string(slices),
@@ -135,6 +149,7 @@ public actor Engine {
     status.historyFrames = result.historyFrames
     if result.nonFinite { status.errors += 1 }
 
+    let sent = result.outputs.isEmpty ? [] : sentRanges.flatMap { result.outputs[$0] }
     let response = InferResponse(
       modelName: Self.modelName, id: req.request.id,
       parameters: [
@@ -142,9 +157,9 @@ public actor Engine {
         "non_finite": .bool(result.nonFinite),
         "infer_us": .int(Int(micros)),
       ],
-      outputs: [InferOutputTensor(name: "outputs", shape: [1, result.outputs.count], datatype: .fp32,
-                                  data: req.wantsBinary("outputs") ? nil : result.outputs)])
-    return (response, req.wantsBinary("outputs") ? ["outputs": result.outputs] : [:])
+      outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32,
+                                  data: req.wantsBinary("outputs") ? nil : sent)])
+    return (response, req.wantsBinary("outputs") ? ["outputs": sent] : [:])
   }
 
   /// Holds a frame (actor reentrancy lets the others in) until its sequence has stepped the frame
