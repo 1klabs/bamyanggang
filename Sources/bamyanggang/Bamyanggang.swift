@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Bench.self],
+    subcommands: [Serve.self, Bench.self, Profile.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -68,5 +68,69 @@ struct Bench: AsyncParsableCommand {
     print(String(format: "step ms p50=%.2f p90=%.2f p99=%.2f max=%.2f", p(0.5), p(0.9), p(0.99), samples.last!))
     print(String(format: "effective weight bandwidth ≈ %.0f GB/s, 20Hz budget used ≈ %.0f%%",
                  Double(bytes) / (p(0.5) / 1000) / 1e9, p(0.5) / 50 * 100))
+  }
+}
+
+/// Where a step's time goes: the compiled step, then op by op (uncompiled), summed per op type.
+struct Profile: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Time the model step and its ops on zero inputs.")
+
+  @Option(help: "Model directory from tools/onnx2mlx.py.") var model = "Models/big_driving"
+  @Option(help: "Compiled steps to time.") var steps = 100
+  @Option(help: "Slowest nodes to list.") var top = 15
+
+  func run() async throws {
+    let directory = URL(fileURLWithPath: model)
+    let compiled = try DrivingModel(directory: directory)
+    let frame = Dictionary(uniqueKeysWithValues: compiled.inputs.map {
+      ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
+    })
+    var state = compiled.initialState()
+    var samples: [Double] = []
+    for i in 0..<(steps + 10) {
+      let t0 = DispatchTime.now().uptimeNanoseconds
+      let (out, next) = compiled.step(frame, state: state)
+      eval([out] + next)
+      state = next
+      if i >= 10 { samples.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6) }
+    }
+    samples.sort()
+    print(String(format: "compiled step ms: p10 %.2f  p50 %.2f  p90 %.2f", samples[samples.count / 10], samples[samples.count / 2],
+                 samples[samples.count * 9 / 10]))
+
+    let plain = try DrivingModel(directory: directory, compile: false)
+    let feeds = Dictionary(uniqueKeysWithValues: zip(plain.inputs.map(\.name) + plain.states.map(\.name),
+                                                     plain.inputs.map { frame[$0.name]! } + plain.initialState()))
+    var kinds: [String: Int] = [:]
+    var mm: [String: (n: Int, gflop: Double)] = [:]
+    for r in try plain.graph.dtypes(feeds) {
+      if ["MatMul", "Gemm", "Conv", "LayerNormalization", "Softmax"].contains(r.op) { kinds["\(r.op) \(r.dtype)", default: 0] += 1 }
+      if ["MatMul", "Gemm"].contains(r.op), r.shapes.count >= 3 {
+        let a = r.shapes[0], out = r.shapes.last!
+        let flop = 2.0 * Double(out.reduce(1, *)) * Double(a.last!)
+        mm["\(r.op) \(r.shapes[0]) x \(r.shapes[1])", default: (0, 0)].n += 1
+        mm["\(r.op) \(r.shapes[0]) x \(r.shapes[1])", default: (0, 0)].gflop += flop / 1e9
+      }
+      if r.op == "Conv", r.shapes.count >= 3 {
+        let w = r.shapes[1], out = r.shapes.last!  // w is (O, kH, kW, I/g) after prepareConvWeights
+        let flop = 2.0 * Double(out.reduce(1, *)) * Double(w[1] * w[2] * w[3])
+        mm["Conv \(r.shapes[0]) w\(w)", default: (0, 0)].n += 1
+        mm["Conv \(r.shapes[0]) w\(w)", default: (0, 0)].gflop += flop / 1e9
+      }
+    }
+    print("output dtypes:", kinds.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))
+    print(String(format: "matmul+conv GFLOP per step: %.1f", mm.values.reduce(0) { $0 + $1.gflop }))
+    for (k, v) in mm.sorted(by: { $0.value.gflop > $1.value.gflop }).prefix(15) {
+      print(String(format: "  %6.2f GFLOP  x%-3d %@", v.gflop, v.n, k as NSString))
+    }
+    let rows = try plain.graph.profile(feeds)
+    var byOp: [String: (n: Int, ms: Double)] = [:]
+    for r in rows { byOp[r.op, default: (0, 0)].n += 1; byOp[r.op, default: (0, 0)].ms += r.ms }
+    print(String(format: "op by op (uncompiled, each op evaluated alone): total %.2f ms", rows.reduce(0) { $0 + $1.ms }))
+    for (op, v) in byOp.sorted(by: { $0.value.ms > $1.value.ms }) {
+      print(String(format: "  %-20@ %4d nodes  %7.2f ms", op as NSString, v.n, v.ms))
+    }
+    print("slowest nodes:")
+    for r in rows.prefix(top) { print(String(format: "  %-40@ %-18@ %6.2f ms", r.name as NSString, r.op as NSString, r.ms)) }
   }
 }

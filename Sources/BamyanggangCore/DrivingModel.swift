@@ -74,24 +74,50 @@ public enum MLXRuntime {
   public static var deviceDescription: String { "\(Device.defaultDevice())" }
 }
 
-/// Runs a closure synchronously on a fresh thread with a large stack.
+/// Runs a closure synchronously on a thread with a large stack. One long-lived thread, so a step
+/// doesn't pay for creating a thread (and its stack) every frame.
 enum BigStack {
   static let size = 512 << 20
+  private static let worker = Worker()
 
   static func run<T>(_ body: @escaping () -> T) -> T {
     let box = ResultBox<T>()
-    let done = DispatchSemaphore(value: 0)
-    let thread = Thread {
-      box.value = body()
-      done.signal()
-    }
-    thread.stackSize = size
-    thread.start()
-    done.wait()
+    worker.perform { box.value = body() }
     return box.value!
   }
 
   private final class ResultBox<T>: @unchecked Sendable {
     var value: T?
+  }
+
+  private final class Worker: @unchecked Sendable {
+    private let lock = NSCondition()
+    private var jobs: [() -> Void] = []
+
+    init() {
+      let thread = Thread { [unowned self] in self.loop() }
+      thread.stackSize = BigStack.size
+      thread.qualityOfService = .userInteractive  // it encodes the GPU work for every frame
+      thread.start()
+    }
+
+    func perform(_ body: @escaping () -> Void) {
+      let done = DispatchSemaphore(value: 0)
+      lock.lock()
+      jobs.append { body(); done.signal() }
+      lock.signal()
+      lock.unlock()
+      done.wait()
+    }
+
+    private func loop() {
+      while true {
+        lock.lock()
+        while jobs.isEmpty { lock.wait() }
+        let job = jobs.removeFirst()
+        lock.unlock()
+        job()
+      }
+    }
   }
 }

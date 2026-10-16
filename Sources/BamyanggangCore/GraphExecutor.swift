@@ -22,6 +22,8 @@ public final class GraphExecutor {
   private var weights: [String: MLXArray]
   /// Host copies of small integer constants (shapes, axes, slice bounds).
   private var constInts: [String: [Int]] = [:]
+  /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
+  private var folded: Set<String> = []
 
   public init(directory: URL) throws {
     spec = try GraphSpec.load(from: directory)
@@ -31,6 +33,25 @@ public final class GraphExecutor {
     }
     try validateOps()
     prepareConvWeights()
+    try foldConstants()
+  }
+
+  /// Nodes whose inputs are all constants (masks, position embeddings, ...) give the same result
+  /// every step; compute them once.
+  private func foldConstants() throws {
+    for node in spec.nodes {
+      let inputs = node.inputs.filter { !$0.isEmpty }
+      guard !inputs.isEmpty, inputs.allSatisfy({ weights[$0] != nil }) else { continue }
+      let outs = try execute(node, weights)
+      eval(outs)
+      for (name, value) in zip(node.outputs, outs) where !name.isEmpty {
+        weights[name] = value
+        if (value.dtype == .int64 || value.dtype == .int32) && value.size <= 64 {
+          constInts[name] = value.asType(.int64).asArray(Int64.self).map(Int.init)
+        }
+      }
+      folded.insert(node.name)
+    }
   }
 
   public static let supportedOps: Set<String> = [
@@ -57,14 +78,15 @@ public final class GraphExecutor {
   }
 
   /// Output dtype of every node (lazy, nothing is evaluated). Diagnostics only.
-  public func dtypes(_ feeds: [String: MLXArray]) throws -> [(name: String, op: String, dtype: DType)] {
+  public func dtypes(_ feeds: [String: MLXArray]) throws -> [(name: String, op: String, dtype: DType, shapes: [[Int]])] {
     var env = weights
     for (k, v) in feeds { env[k] = v }
-    var rows: [(String, String, DType)] = []
-    for node in spec.nodes {
+    var rows: [(String, String, DType, [[Int]])] = []
+    for node in spec.nodes where !folded.contains(node.name) {
+      let shapes = node.inputs.compactMap { env[$0]?.shape }
       let outs = try execute(node, env)
       for (name, value) in zip(node.outputs, outs) where !name.isEmpty { env[name] = value }
-      if let first = outs.first { rows.append((node.name, node.op, first.dtype)) }
+      if let first = outs.first { rows.append((node.name, node.op, first.dtype, shapes + [first.shape])) }
     }
     return rows
   }
@@ -72,7 +94,7 @@ public final class GraphExecutor {
   public func run(_ feeds: [String: MLXArray]) throws -> [String: MLXArray] {
     var env = weights
     for (k, v) in feeds { env[k] = v }
-    for node in spec.nodes {
+    for node in spec.nodes where !folded.contains(node.name) {
       let outs = try execute(node, env)
       for (name, value) in zip(node.outputs, outs) where !name.isEmpty {
         env[name] = value
@@ -91,7 +113,7 @@ public final class GraphExecutor {
       var env = weights
       for (k, v) in feeds { env[k] = v }
       eval(Array(feeds.values))
-      for node in spec.nodes {
+      for node in spec.nodes where !folded.contains(node.name) {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let outs = try execute(node, env)
         eval(outs)
@@ -131,7 +153,7 @@ public final class GraphExecutor {
     case "Not": return [logicalNot(try input(0))]
     case "Sigmoid": return [sigmoid(try input(0))]
     case "Where": return [which(try input(0), try input(1), try input(2))]
-    case "MatMul": return [matmul(try input(0), try input(1))]
+    case "MatMul": return [Self.matmulNAX(try input(0), try input(1))]
 
     case "Cast":
       guard let to = n.int("to"), let dtype = Self.onnxDType(to) else {
@@ -175,6 +197,11 @@ public final class GraphExecutor {
     case "Gather":
       let x = try input(0)
       let ax = axis(n.int("axis") ?? 0, x.ndim)
+      if let i = weights[n.inputs[1]], i.ndim == 0, let c = constInts[n.inputs[1]]?.first {
+        // a constant scalar index (e.g. one frame of a history queue) is a slice, not a gather
+        let leading: [any MLXArrayIndex] = Array(repeating: MLXSlice.stride(), count: ax)
+        return [x[leading + [(c < 0 ? c + x.shape[ax] : c) as any MLXArrayIndex]]]
+      }
       var idx = try input(1).asType(.int32)
       idx = which(idx .< 0, idx + Int32(x.shape[ax]), idx)
       return [take(x, idx, axis: ax)]
@@ -209,6 +236,12 @@ public final class GraphExecutor {
         func clamp(_ v: Int, _ lo: Int, _ hi: Int) -> Int { min(max(v < 0 ? v + dim : v, lo), hi) }
         let s = step > 0 ? clamp(starts[i], 0, dim) : clamp(starts[i], -1, dim - 1)
         let e = step > 0 ? clamp(ends[i], 0, dim) : clamp(ends[i], -1, dim - 1)
+        if step > 0 {
+          if s == 0 && e == dim && step == 1 { continue }
+          let leading: [any MLXArrayIndex] = Array(repeating: MLXSlice.stride(), count: ax)
+          x = x[leading + [MLXSlice.stride(from: s, to: max(s, e), by: step) as any MLXArrayIndex]]
+          continue
+        }
         let idx = Array(stride(from: s, to: e, by: step)).map(Int32.init)
         if idx.count == dim && step == 1 { continue }
         x = take(x, MLXArray(idx), axis: ax)
@@ -282,6 +315,28 @@ public final class GraphExecutor {
     default:
       throw GraphError.unsupportedOp(n.op)
     }
+  }
+
+  /// Whether MLX runs matmuls on the GPU's matrix units (NAX: Apple GPU family 17+, e.g. M5, on
+  /// macOS 26.2+), mirroring mlx's `is_nax_available`.
+  static let hasNAX: Bool = {
+    guard #available(macOS 26.2, *) else { return false }
+    let arch = GPU.deviceInfo().architecture  // e.g. "applegpu_g17g"
+    guard let gen = Int(arch.drop { !$0.isNumber }.prefix { $0.isNumber }), let kind = arch.last else { return false }
+    return gen >= (kind == "p" ? 18 : 17)
+  }()
+
+  /// `a @ b` for a 2D weight `b`. MLX sends a matmul with few output tiles and a long K to its SIMD
+  /// split-K kernel, which doesn't use NAX; the same product as a 2-batch over halves of K (summed)
+  /// takes the NAX kernel instead: ~3x faster for the policy's MLP down projections on an M5.
+  static func matmulNAX(_ a: MLXArray, _ b: MLXArray) -> MLXArray {
+    guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0) else { return matmul(a, b) }
+    let k = b.dim(0), n = b.dim(1), m = a.size / k
+    // mlx's split-K condition (matmul.cpp, "Small M×N with large K")
+    let splitK = ((m + 15) / 16) * ((n + 15) / 16) <= 1024 && k / 16 >= 8 && k >= max(m, n)
+    guard splitK, m >= 64, k % 32 == 0 else { return matmul(a, b) }
+    let halves = matmul(a.reshaped([m, 2, k / 2]).transposed(1, 0, 2), b.reshaped([2, k / 2, n]))
+    return halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
   }
 
   static func onnxDType(_ t: Int) -> DType? {
