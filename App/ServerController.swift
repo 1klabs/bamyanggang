@@ -3,6 +3,7 @@ import Logging
 import Observation
 import SwiftUI
 import BamyanggangCore
+import BamyanggangProtocol
 import BamyanggangServer
 
 @MainActor
@@ -49,6 +50,7 @@ final class ServerController {
   private var pollTask: Task<Void, Never>?
   private var engine: Engine?
   private let sleepAssertion = SleepAssertion(reason: "bamyanggang is serving the driving model")
+  private let bluetooth = BluetoothPublisher()
 
   init() {
     let defaults = UserDefaults.standard
@@ -59,6 +61,7 @@ final class ServerController {
     autoStart = defaults.bool(forKey: "autoStart")
     preventSleep = defaults.bool(forKey: "preventSleep")
     refreshAddresses()
+    bluetooth.start()
     startPolling()
     if autoStart { start() }
   }
@@ -157,6 +160,7 @@ final class ServerController {
           self.lastBytes = (snapshot.bytesIn, snapshot.bytesOut)
           self.recentMbps = (self.recentMbps + [(self.mbpsIn, self.mbpsOut)]).suffix(120)
           if snapshot != self.status { self.status = snapshot }
+          self.bluetooth.value = await engine.serverStatus().compactEncoded()
         }
         tick += 1
         if tick % 10 == 0 { self.refreshAddresses() }  // hotspot / cable changes

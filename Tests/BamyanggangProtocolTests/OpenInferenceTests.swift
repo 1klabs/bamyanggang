@@ -77,3 +77,18 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   #expect(String(decoding: json, as: UTF8.self).contains("\"uptime_s\":12.5"))
   #expect(try JSONDecoder().decode(ServerStatus.self, from: json) == status)
 }
+
+
+@Test func compactStatusFitsBluetoothAndRoundTrips() throws {
+  let status = ServerStatus(modelName: "Cinque Terre Model v2", modelCheckpoint: String(repeating: "c", count: 100),
+                            backend: "mlx", ready: true, uptimeSeconds: 12.5, requests: 1_000_000, errors: 1,
+                            bytesIn: 5_000_000_000, bytesOut: 2, lastClient: "10.47.0.1", secondsSinceLastRequest: 0.5,
+                            historyFrames: 718, inferP50Ms: 25.5, inferP99Ms: 27.25,
+                            recentLatencyMs: (0..<120).map { 20 + Double($0) / 4 })
+  let data = status.compactEncoded()
+  #expect(data.count <= ServerStatus.compactMaxBytes)
+  let back = try ServerStatus(compact: data)
+  #expect(back.requests == status.requests && back.bytesIn == status.bytesIn && back.uptimeSeconds == status.uptimeSeconds)
+  #expect(back.modelName == status.modelName && back.lastClient == status.lastClient && back.inferP99Ms == 27.25)
+  #expect(back.recentLatencyMs == Array(status.recentLatencyMs.suffix(100)))
+}

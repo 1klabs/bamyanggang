@@ -102,7 +102,7 @@ public actor Engine {
   }
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
-  func serverStatus() -> ServerStatus {
+  public func serverStatus() -> ServerStatus {
     let s = snapshot()
     return ServerStatus(
       modelName: model.metadata.modelName, modelCheckpoint: s.modelCheckpoint, backend: s.backend, ready: s.ready,

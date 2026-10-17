@@ -67,8 +67,10 @@ make test
 
 `Mobile/` is an iPhone app (`make mobile` builds it for the simulator) that shows the server's own
 metrics: state, model, rate, p50/p99 latency, history, client, and graphs of latency, rate and
-bandwidth. Set the Mac's address in its Settings tab (`host` or `host:port`, default 8000). It reads
-`GET /bamyanggang/v1/status` once a second.
+bandwidth. In its Settings tab, connect over the network (the Mac's `host` or `host:port`, default 8000; it
+reads `GET /bamyanggang/v1/status` once a second) or over Bluetooth LE, straight to the Mac nearby
+with no network (the Mac app publishes the same status as one readable GATT characteristic, see
+`ServerStatus+Compact.swift`).
 
 On CarPlay it's a Driving Task app: CarPlay's list template, with each metric's recent history drawn
 into the item's image. Try it in the simulator with I/O → External Displays → CarPlay. On a device,

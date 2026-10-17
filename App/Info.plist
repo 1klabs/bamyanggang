@@ -24,5 +24,7 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Lets the iPhone app show this server's metrics over Bluetooth.</string>
 </dict>
 </plist>

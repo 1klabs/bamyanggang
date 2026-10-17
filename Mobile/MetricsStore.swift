@@ -15,11 +15,23 @@ final class MetricsStore {
     case notConfigured, connecting, connected, failed(String)
   }
 
+  enum Transport: String, CaseIterable, Identifiable {
+    case network, bluetooth
+    var id: Self { self }
+  }
+
   struct Bandwidth: Equatable {
     var mbpsIn: Double
     var mbpsOut: Double
   }
 
+  /// how to reach the Mac running Bamyanggang: over the network (`server`), or Bluetooth LE nearby
+  var transport: Transport {
+    didSet {
+      UserDefaults.standard.set(transport.rawValue, forKey: "transport")
+      restart()
+    }
+  }
   /// host or host:port of the Mac running Bamyanggang
   var server: String {
     didSet {
@@ -27,6 +39,7 @@ final class MetricsStore {
       restart()
     }
   }
+  let bluetooth = BluetoothClient()
   private(set) var connection: Connection = .notConfigured
   private(set) var status: ServerStatus?
   private(set) var rateHz: Double?
@@ -40,6 +53,7 @@ final class MetricsStore {
 
   init() {
     server = UserDefaults.standard.string(forKey: "server") ?? ""
+    transport = Transport(rawValue: UserDefaults.standard.string(forKey: "transport") ?? "") ?? .network
   }
 
   func start() {
@@ -52,6 +66,7 @@ final class MetricsStore {
     if screens == 0 {
       task?.cancel()
       task = nil
+      bluetooth.disconnect()
     }
   }
 
@@ -84,7 +99,18 @@ final class MetricsStore {
     bandwidth = nil
     rateHistory = []
     bandwidthHistory = []
+    bluetooth.disconnect()
     guard screens > 0 else { return }
+    if transport == .bluetooth {
+      connection = .connecting
+      task = Task { [weak self] in
+        while !Task.isCancelled {
+          await self?.pollBluetooth()
+          try? await Task.sleep(for: .seconds(1))
+        }
+      }
+      return
+    }
     guard let url = Self.statusURL(server) else {
       connection = .notConfigured
       return
@@ -104,6 +130,18 @@ final class MetricsStore {
       let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: 2))
       guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
       let decoded = try JSONDecoder().decode(ServerStatus.self, from: data)
+      guard !Task.isCancelled else { return }
+      update(decoded)
+    } catch {
+      guard !Task.isCancelled else { return }
+      connection = .failed(error.localizedDescription)
+      previous = nil
+    }
+  }
+
+  private func pollBluetooth() async {
+    do {
+      let decoded = try ServerStatus(compact: try await bluetooth.readStatus())
       guard !Task.isCancelled else { return }
       update(decoded)
     } catch {

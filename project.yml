@@ -19,10 +19,13 @@ targets:
         product: BamyanggangServer
       - package: bamyanggang
         product: BamyanggangCore
+      - package: bamyanggang
+        product: BamyanggangProtocol
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: 밤양갱
+        NSBluetoothAlwaysUsageDescription: Lets the iPhone app show this server's metrics over Bluetooth.
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.developer-tools
     settings:
@@ -56,6 +59,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Reads metrics from the Mac running Bamyanggang on your network.
+        NSBluetoothAlwaysUsageDescription: Reads metrics from the Mac running Bamyanggang over Bluetooth.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
           UISceneConfigurations:

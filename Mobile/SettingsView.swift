@@ -8,17 +8,34 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         Section {
-          TextField("192.168.0.10:8000", text: $server)
-            .keyboardType(.URL)
-            .textContentType(.URL)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.done)
-            .onSubmit(save)
-        } header: {
-          Text("Server")
+          Picker("Connect over", selection: Bindable(store).transport) {
+            Text("Network").tag(MetricsStore.Transport.network)
+            Text("Bluetooth").tag(MetricsStore.Transport.bluetooth)
+          }
+          .pickerStyle(.segmented)
         } footer: {
-          Text("The Mac running Bamyanggang: its address, optionally with :port (default \(String(MetricsStore.defaultPort))). It has to be reachable from this iPhone, e.g. on the same Wi-Fi or over Tailscale.")
+          Text(store.transport == .network
+               ? "Over Wi-Fi, Tailscale or any network where this iPhone can reach the Mac."
+               : "Straight to a Mac running Bamyanggang nearby, no network needed.")
+        }
+        if store.transport == .network {
+          Section {
+            TextField("192.168.0.10:8000", text: $server)
+              .keyboardType(.URL)
+              .textContentType(.URL)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .submitLabel(.done)
+              .onSubmit(save)
+          } header: {
+            Text("Server")
+          } footer: {
+            Text("The Mac running Bamyanggang: its address, optionally with :port (default \(String(MetricsStore.defaultPort))).")
+          }
+        } else {
+          Section("Mac") {
+            LabeledContent("Nearby", value: store.bluetooth.peerName ?? String(localized: "Searching…"))
+          }
         }
         Section {
           LabeledContent("Status", value: store.summary)
@@ -30,7 +47,9 @@ struct SettingsView: View {
       .navigationTitle("Settings")
       .toolbar {
         ToolbarItem(placement: .confirmationAction) {
-          Button("Save", action: save).disabled(server == store.server)
+          if store.transport == .network {
+            Button("Save", action: save).disabled(server == store.server)
+          }
         }
       }
       .onAppear { server = store.server }

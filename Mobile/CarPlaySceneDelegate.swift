@@ -71,7 +71,8 @@ final class CarPlayDashboard {
     let dark = traits.userInterfaceStyle != .light
 
     state.setText(store.summary)
-    state.setDetailText(connected ? (s?.modelName ?? s?.modelCheckpoint) : store.server.isEmpty ? nil : store.server)
+    let peer = store.transport == .bluetooth ? store.bluetooth.peerName : (store.server.isEmpty ? nil : store.server)
+    state.setDetailText(connected ? (s?.modelName ?? s?.modelCheckpoint) : peer)
     state.setImage(UIImage(systemName: connected ? "steeringwheel" : "steeringwheel.slash"))
 
     latency.setText(String(localized: "Latency \(format(s?.inferP50Ms, "%.1f ms"))"))
