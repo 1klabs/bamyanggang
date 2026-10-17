@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <g fill="#FFF6E8" transform="translate(724 724) scale(0.72) translate(-512 -540)">
+  <g fill="#FFF6E8" transform="translate(752 752) scale(0.62) translate(-512 -540)">
     <path fill-rule="evenodd" d="M512 342 A 198 198 0 1 1 511.99 342 Z M512 386 A 154 154 0 1 0 512.01 386 Z"/>
     <rect x="352" y="520" width="104" height="40" rx="20"/>
     <rect x="568" y="520" width="104" height="40" rx="20"/>
