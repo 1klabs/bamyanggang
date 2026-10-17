@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
   @Environment(MetricsStore.self) private var store
   @State private var server = ""
+  @AppStorage("keepScreenOn") private var keepScreenOn = false
 
   var body: some View {
     NavigationStack {
@@ -36,6 +37,11 @@ struct SettingsView: View {
           Section("Mac") {
             LabeledContent("Nearby", value: store.bluetooth.peerName ?? String(localized: "Searching…"))
           }
+        }
+        Section {
+          Toggle("Keep screen on", isOn: $keepScreenOn)
+        } footer: {
+          Text("While this app is open, the iPhone doesn't dim or lock.")
         }
         Section {
           LabeledContent("Status", value: store.summary)
