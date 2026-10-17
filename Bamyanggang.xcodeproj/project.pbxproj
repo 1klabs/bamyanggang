@@ -19,14 +19,17 @@
 		87F47E32843B665D491295C4 /* BamyanggangApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9150884D239F9849C3ED632 /* BamyanggangApp.swift */; };
 		8AB8D2E7D96550730EC0A90C /* BamyanggangMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */; };
 		9AEB99028C2E76695057B464 /* BamyanggangProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 430A70F01D51E1CD4D317800 /* BamyanggangProtocol */; };
+		9E897C7CE2B7305B76C25B5F /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 18E5567E18D42D64E2CA694E /* AppIcon.icon */; };
 		A03B0525C0BBC53D70299BAA /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC51D077B4524C7EC474A6EC /* SettingsView.swift */; };
 		A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */ = {isa = PBXBuildFile; productRef = B4F0866A495B46904DB99817 /* BamyanggangServer */; };
 		AAEDD180FB5261667670F5B9 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */; };
+		ABD2085D1AB0CC3F115904FA /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 18E5567E18D42D64E2CA694E /* AppIcon.icon */; };
 		F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		12455831731F9DEFA845AFA0 /* SleepAssertion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepAssertion.swift; sourceTree = "<group>"; };
+		18E5567E18D42D64E2CA694E /* AppIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = wrapper.icon; path = AppIcon.icon; sourceTree = "<group>"; };
 		257E899879262D20F1F95F6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		31F1CDFB08FDF8510FDC477D /* BamyanggangMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BamyanggangMobile.entitlements; sourceTree = "<group>"; };
 		43CF94F9FC9741FC733A6175 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
@@ -111,6 +114,7 @@
 			isa = PBXGroup;
 			children = (
 				1ACB0BCB0CA1FECD3078C642 /* App */,
+				5C46E2E5299F238B4B8716F3 /* Icons */,
 				22106531663279CD987F36EF /* Mobile */,
 				2356C4DECE5A1B7ABB7E55DC /* Packages */,
 				4C1C0845F9E7B831DC4F47A4 /* Products */,
@@ -126,6 +130,14 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		5C46E2E5299F238B4B8716F3 /* Icons */ = {
+			isa = PBXGroup;
+			children = (
+				18E5567E18D42D64E2CA694E /* AppIcon.icon */,
+			);
+			path = Icons;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -134,6 +146,7 @@
 			buildConfigurationList = 6E94203809B8FC60ED49157E /* Build configuration list for PBXNativeTarget "BamyanggangMobile" */;
 			buildPhases = (
 				54EB30D6771B097907EEB44D /* Sources */,
+				4359BC48CA7462C80A0E0E44 /* Resources */,
 				582EF6AF9D1E4E6210015308 /* Frameworks */,
 			);
 			buildRules = (
@@ -153,6 +166,7 @@
 			buildConfigurationList = DED3752202D158D7D00B647A /* Build configuration list for PBXNativeTarget "Bamyanggang" */;
 			buildPhases = (
 				DA68B9774094E8BB27AD2C26 /* Sources */,
+				FEBBA354AF7F8895D59D279B /* Resources */,
 				5477A4EC45893AE1A2EF10B7 /* Frameworks */,
 			);
 			buildRules = (
@@ -208,6 +222,25 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		4359BC48CA7462C80A0E0E44 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9E897C7CE2B7305B76C25B5F /* AppIcon.icon in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FEBBA354AF7F8895D59D279B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ABD2085D1AB0CC3F115904FA /* AppIcon.icon in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		54EB30D6771B097907EEB44D /* Sources */ = {
