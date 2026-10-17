@@ -38,6 +38,7 @@
 		D66BE5F0C304073A2957264C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		D9150884D239F9849C3ED632 /* BamyanggangApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BamyanggangApp.swift; sourceTree = "<group>"; };
 		DC0551E36F762776B3C44304 /* Bamyanggang.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bamyanggang.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E64A24CF34BC2CE6ABDD2BB5 /* NoCarPlay.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NoCarPlay.entitlements; sourceTree = "<group>"; };
 		F09F519D25F1E7E611054FB7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -84,6 +85,7 @@
 				9770EE06F65A928EB26236AB /* DashboardView.swift */,
 				D66BE5F0C304073A2957264C /* Info.plist */,
 				9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */,
+				E64A24CF34BC2CE6ABDD2BB5 /* NoCarPlay.entitlements */,
 				BC51D077B4524C7EC474A6EC /* SettingsView.swift */,
 			);
 			path = Mobile;

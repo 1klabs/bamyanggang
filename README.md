@@ -74,3 +74,5 @@ On CarPlay it's a Driving Task app: CarPlay's list template, with each metric's 
 into the item's image. Try it in the simulator with I/O → External Displays → CarPlay. On a device,
 Apple has to grant your team the CarPlay Driving Task entitlement
 (`com.apple.developer.carplay-driving-task`) first; pick the team in Xcode.
+Until then, `make phone TEAM=<team id> DEVICE=<id from xcrun devicectl list devices>` builds and
+installs it on your phone without CarPlay.

@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app open mobile cli serve bench test project clean
+.PHONY: app open mobile phone cli serve bench test project clean
 
 project:
 	xcodegen generate
@@ -21,6 +21,14 @@ open: app
 mobile: project
 	xcodebuild build -project Bamyanggang.xcodeproj -scheme BamyanggangMobile -configuration $(CONFIG) -derivedDataPath .build/xcode \
 		-destination 'generic/platform=iOS Simulator' -skipMacroValidation -skipPackagePluginValidation -quiet
+
+# iPhone dashboard on your own phone, without the CarPlay entitlement (it needs Apple's grant first;
+# everything but CarPlay works). make phone TEAM=<team id> DEVICE=<name or id from `xcrun devicectl list devices`>
+phone: project
+	xcodebuild build -project Bamyanggang.xcodeproj -scheme BamyanggangMobile -configuration $(CONFIG) -derivedDataPath .build/xcode \
+		-destination 'generic/platform=iOS' -allowProvisioningUpdates DEVELOPMENT_TEAM=$(TEAM) CODE_SIGN_ENTITLEMENTS=Mobile/NoCarPlay.entitlements \
+		-skipMacroValidation -skipPackagePluginValidation -quiet
+	xcrun devicectl device install app --device "$(DEVICE)" .build/xcode/Build/Products/$(CONFIG)-iphoneos/BamyanggangMobile.app
 
 cli:
 	xcodebuild build $(PKG) -scheme bamyanggang -configuration $(CONFIG) $(XCFLAGS)
