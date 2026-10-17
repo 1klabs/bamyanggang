@@ -8,7 +8,14 @@
         {
           "glass" : true,
           "image-name" : "wheel.svg",
-          "name" : "wheel"
+          "name" : "wheel",
+          "position" : {
+            "scale" : 1.5,
+            "translation-in-points" : [
+              -173.4553499412882,
+              -196.1399998825757
+            ]
+          }
         }
       ],
       "shadow" : {
