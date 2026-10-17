@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app open mobile phone cli serve bench test project clean
+.PHONY: app open install mobile phone cli serve bench test project clean
 
 project:
 	xcodegen generate
@@ -16,6 +16,14 @@ app: project
 
 open: app
 	open $(APP)
+
+# /Applications/Bamyanggang.app, restarted from there
+install: app
+	-osascript -e 'quit app "Bamyanggang"'
+	while pgrep -x Bamyanggang >/dev/null; do sleep 0.5; done
+	rm -rf /Applications/Bamyanggang.app
+	ditto $(APP) /Applications/Bamyanggang.app
+	open /Applications/Bamyanggang.app
 
 # iPhone / CarPlay dashboard, for the simulator (device builds: open the project in Xcode and pick a team)
 mobile: project
