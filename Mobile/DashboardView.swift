@@ -21,11 +21,6 @@ struct DashboardView: View {
                   LineMark(x: .value("Request", i), y: .value("ms", v))
                 }
               }
-              chart("Request rate", unit: "Hz") {
-                ForEach(Array(store.rateHistory.enumerated()), id: \.offset) { i, v in
-                  LineMark(x: .value("Second", i), y: .value("Hz", v))
-                }
-              }
               chart("Bandwidth", unit: "Mbps") {
                 ForEach(Array(store.bandwidthHistory.enumerated()), id: \.offset) { i, v in
                   LineMark(x: .value("Second", i), y: .value("Mbps", v.mbpsIn), series: .value("", "Received"))

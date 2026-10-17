@@ -66,7 +66,7 @@ make test
 ## iPhone / CarPlay dashboard
 
 `Mobile/` is an iPhone app (`make mobile` builds it for the simulator) that shows the server's own
-metrics: state, model, rate, p50/p99 latency, history, client, and graphs of latency, rate and
+metrics: state, model, rate, p50/p99 latency, history, client, and graphs of latency and
 bandwidth. In its Settings tab, connect over the network (the Mac's `host` or `host:port`, default 8000; it
 reads `GET /bamyanggang/v1/status` once a second) or over Bluetooth LE, straight to the Mac nearby
 with no network (the Mac app publishes the same status as one readable GATT characteristic, see

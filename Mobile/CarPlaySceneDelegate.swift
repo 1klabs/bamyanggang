@@ -81,7 +81,6 @@ final class CarPlayDashboard {
 
     rate.setText(String(localized: "Rate \(format(store.rateHz, "%.1f Hz"))"))
     rate.setDetailText(s.map { String(localized: "\($0.requests) frames · \($0.errors) errors") })
-    rate.setImage(Sparkline.image([(store.rateHistory, .systemGreen)], size: size, scale: scale, dark: dark))
 
     let bw = store.bandwidth
     bandwidth.setText(String(localized: "Bandwidth ↓\(format(bw?.mbpsIn, "%.0f")) ↑\(format(bw?.mbpsOut, "%.0f")) Mbps"))

@@ -44,7 +44,6 @@ final class MetricsStore {
   private(set) var status: ServerStatus?
   private(set) var rateHz: Double?
   private(set) var bandwidth: Bandwidth?
-  private(set) var rateHistory: [Double] = []
   private(set) var bandwidthHistory: [Bandwidth] = []
 
   private var previous: ServerStatus?
@@ -97,7 +96,6 @@ final class MetricsStore {
     status = nil
     rateHz = nil
     bandwidth = nil
-    rateHistory = []
     bandwidthHistory = []
     bluetooth.disconnect()
     guard screens > 0 else { return }
@@ -159,10 +157,8 @@ final class MetricsStore {
                          mbpsOut: Double(s.bytesOut - p.bytesOut) * 8 / dt / 1e6)
       rateHz = rate
       bandwidth = bw
-      rateHistory = Array((rateHistory + [rate]).suffix(Self.historyLength))
       bandwidthHistory = Array((bandwidthHistory + [bw]).suffix(Self.historyLength))
     } else if previous != nil {  // the server restarted
-      rateHistory = []
       bandwidthHistory = []
     }
     previous = s
