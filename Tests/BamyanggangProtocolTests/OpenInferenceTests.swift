@@ -66,3 +66,14 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   let tail = body.dropFirst(headerLength)
   #expect(tail.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } == values)
 }
+
+
+@Test func serverStatusRoundTrips() throws {
+  let status = ServerStatus(modelName: "m", modelCheckpoint: "c", backend: "mlx", ready: true, uptimeSeconds: 12.5,
+                            requests: 3, errors: 0, bytesIn: 10, bytesOut: 2, lastClient: "10.47.0.1",
+                            secondsSinceLastRequest: 0.1, historyFrames: 3, inferP50Ms: 25, inferP99Ms: 27,
+                            recentLatencyMs: [25, 26])
+  let json = try JSONEncoder().encode(status)
+  #expect(String(decoding: json, as: UTF8.self).contains("\"uptime_s\":12.5"))
+  #expect(try JSONDecoder().decode(ServerStatus.self, from: json) == status)
+}

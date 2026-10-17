@@ -40,6 +40,7 @@ public actor Engine {
   private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
   private var status = EngineStatus()
   private var latencies: [Double] = []
+  private let started = DispatchTime.now().uptimeNanoseconds
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
@@ -98,6 +99,17 @@ public actor Engine {
       s.inferP99Ms = sorted[min(sorted.count - 1, sorted.count * 99 / 100)]
     }
     return s
+  }
+
+  /// For `GET /bamyanggang/v1/status` (remote dashboards).
+  func serverStatus() -> ServerStatus {
+    let s = snapshot()
+    return ServerStatus(
+      modelName: model.metadata.modelName, modelCheckpoint: s.modelCheckpoint, backend: s.backend, ready: s.ready,
+      uptimeSeconds: Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9,
+      requests: s.requests, errors: s.errors, bytesIn: s.bytesIn, bytesOut: s.bytesOut, lastClient: s.lastClient,
+      secondsSinceLastRequest: s.lastRequest.map { Date().timeIntervalSince($0) }, historyFrames: s.historyFrames,
+      inferP50Ms: s.inferP50Ms, inferP99Ms: s.inferP99Ms, recentLatencyMs: s.recentLatencyMs)
   }
 
   func recordError() {

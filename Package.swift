@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "bamyanggang",
-  platforms: [.macOS(.v15)],
+  platforms: [.macOS(.v15), .iOS(.v18)],  // iOS: only BamyanggangProtocol, for the iPhone app
   products: [
     .executable(name: "bamyanggang", targets: ["bamyanggang"]),
     .library(name: "BamyanggangServer", targets: ["BamyanggangServer"]),

@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.alex4386
   deploymentTarget:
     macOS: "15.0"
+    iOS: "18.0"
   createIntermediateGroups: true
 packages:
   bamyanggang:
@@ -35,3 +36,43 @@ targets:
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_APP_SANDBOX: NO
+
+  # iPhone + CarPlay (Driving Task) dashboard for a Bamyanggang server; no MLX, just the protocol types.
+  BamyanggangMobile:
+    type: application
+    platform: iOS
+    sources:
+      - Mobile
+    dependencies:
+      - package: bamyanggang
+        product: BamyanggangProtocol
+    info:
+      path: Mobile/Info.plist
+      properties:
+        CFBundleDisplayName: 밤양갱
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # the server is a Mac on the LAN / Tailscale, over plain HTTP
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Reads metrics from the Mac running Bamyanggang on your network.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+    entitlements:
+      path: Mobile/BamyanggangMobile.entitlements
+      properties:
+        com.apple.developer.carplay-driving-task: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.alex4386.bamyanggang.mobile
+        PRODUCT_NAME: BamyanggangMobile
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic

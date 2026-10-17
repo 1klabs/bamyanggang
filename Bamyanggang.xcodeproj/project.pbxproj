@@ -8,20 +8,34 @@
 
 /* Begin PBXBuildFile section */
 		2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09F519D25F1E7E611054FB7 /* SettingsView.swift */; };
+		3025B1CF2342AE2A87D164E5 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9770EE06F65A928EB26236AB /* DashboardView.swift */; };
+		38CE4788B43BAAA640BA04EC /* BamyanggangProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = B701F80D7CD65BD7E5E981F4 /* BamyanggangProtocol */; };
 		3AB502578302019F3F44559D /* SleepAssertion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12455831731F9DEFA845AFA0 /* SleepAssertion.swift */; };
 		3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABD4A698B8436411563C74F1 /* ServerController.swift */; };
 		6392C6F9D9E4F74F5318823C /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CF94F9FC9741FC733A6175 /* DashboardView.swift */; };
 		703FCD59429ED89D0B8C7C69 /* BamyanggangCore in Frameworks */ = {isa = PBXBuildFile; productRef = 01CA50B087BAA3A7657EB851 /* BamyanggangCore */; };
 		87F47E32843B665D491295C4 /* BamyanggangApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9150884D239F9849C3ED632 /* BamyanggangApp.swift */; };
+		8AB8D2E7D96550730EC0A90C /* BamyanggangMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */; };
+		A03B0525C0BBC53D70299BAA /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC51D077B4524C7EC474A6EC /* SettingsView.swift */; };
 		A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */ = {isa = PBXBuildFile; productRef = B4F0866A495B46904DB99817 /* BamyanggangServer */; };
+		AAEDD180FB5261667670F5B9 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */; };
+		F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		12455831731F9DEFA845AFA0 /* SleepAssertion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepAssertion.swift; sourceTree = "<group>"; };
 		257E899879262D20F1F95F6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		31F1CDFB08FDF8510FDC477D /* BamyanggangMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BamyanggangMobile.entitlements; sourceTree = "<group>"; };
 		43CF94F9FC9741FC733A6175 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		791C571D913F62B6551BFB19 /* BamyanggangMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BamyanggangMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9770EE06F65A928EB26236AB /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BamyanggangMobileApp.swift; sourceTree = "<group>"; };
+		9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricsStore.swift; sourceTree = "<group>"; };
 		A97EEF715728978CBAADE8EE /* bamyanggang */ = {isa = PBXFileReference; lastKnownFileType = folder; name = bamyanggang; path = .; sourceTree = SOURCE_ROOT; };
 		ABD4A698B8436411563C74F1 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerController.swift; sourceTree = "<group>"; };
+		BC51D077B4524C7EC474A6EC /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		D66BE5F0C304073A2957264C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		D9150884D239F9849C3ED632 /* BamyanggangApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BamyanggangApp.swift; sourceTree = "<group>"; };
 		DC0551E36F762776B3C44304 /* Bamyanggang.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bamyanggang.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F09F519D25F1E7E611054FB7 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -34,6 +48,14 @@
 			files = (
 				A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */,
 				703FCD59429ED89D0B8C7C69 /* BamyanggangCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		582EF6AF9D1E4E6210015308 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				38CE4788B43BAAA640BA04EC /* BamyanggangProtocol in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -53,6 +75,20 @@
 			path = App;
 			sourceTree = "<group>";
 		};
+		22106531663279CD987F36EF /* Mobile */ = {
+			isa = PBXGroup;
+			children = (
+				31F1CDFB08FDF8510FDC477D /* BamyanggangMobile.entitlements */,
+				98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */,
+				643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */,
+				9770EE06F65A928EB26236AB /* DashboardView.swift */,
+				D66BE5F0C304073A2957264C /* Info.plist */,
+				9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */,
+				BC51D077B4524C7EC474A6EC /* SettingsView.swift */,
+			);
+			path = Mobile;
+			sourceTree = "<group>";
+		};
 		2356C4DECE5A1B7ABB7E55DC /* Packages */ = {
 			isa = PBXGroup;
 			children = (
@@ -65,6 +101,7 @@
 			isa = PBXGroup;
 			children = (
 				1ACB0BCB0CA1FECD3078C642 /* App */,
+				22106531663279CD987F36EF /* Mobile */,
 				2356C4DECE5A1B7ABB7E55DC /* Packages */,
 				4C1C0845F9E7B831DC4F47A4 /* Products */,
 			);
@@ -74,6 +111,7 @@
 			isa = PBXGroup;
 			children = (
 				DC0551E36F762776B3C44304 /* Bamyanggang.app */,
+				791C571D913F62B6551BFB19 /* BamyanggangMobile.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -81,6 +119,25 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		0140DAC76F266C4588C72DC8 /* BamyanggangMobile */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6E94203809B8FC60ED49157E /* Build configuration list for PBXNativeTarget "BamyanggangMobile" */;
+			buildPhases = (
+				54EB30D6771B097907EEB44D /* Sources */,
+				582EF6AF9D1E4E6210015308 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BamyanggangMobile;
+			packageProductDependencies = (
+				B701F80D7CD65BD7E5E981F4 /* BamyanggangProtocol */,
+			);
+			productName = BamyanggangMobile;
+			productReference = 791C571D913F62B6551BFB19 /* BamyanggangMobile.app */;
+			productType = "com.apple.product-type.application";
+		};
 		F39BCD07DE2264269C4099A5 /* Bamyanggang */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = DED3752202D158D7D00B647A /* Build configuration list for PBXNativeTarget "Bamyanggang" */;
@@ -110,6 +167,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
+					0140DAC76F266C4588C72DC8 = {
+						ProvisioningStyle = Automatic;
+					};
 					F39BCD07DE2264269C4099A5 = {
 						ProvisioningStyle = Manual;
 					};
@@ -133,11 +193,24 @@
 			projectRoot = "";
 			targets = (
 				F39BCD07DE2264269C4099A5 /* Bamyanggang */,
+				0140DAC76F266C4588C72DC8 /* BamyanggangMobile */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXSourcesBuildPhase section */
+		54EB30D6771B097907EEB44D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8AB8D2E7D96550730EC0A90C /* BamyanggangMobileApp.swift in Sources */,
+				AAEDD180FB5261667670F5B9 /* CarPlaySceneDelegate.swift in Sources */,
+				3025B1CF2342AE2A87D164E5 /* DashboardView.swift in Sources */,
+				F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */,
+				A03B0525C0BBC53D70299BAA /* SettingsView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		DA68B9774094E8BB27AD2C26 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -198,11 +271,11 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
@@ -229,6 +302,28 @@
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		3468F500EED32DF681A86876 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Mobile/BamyanggangMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Mobile/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang.mobile;
+				PRODUCT_NAME = BamyanggangMobile;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -283,12 +378,12 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -318,6 +413,28 @@
 			};
 			name = Release;
 		};
+		F3299730865F42AEB5A9964F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Mobile/BamyanggangMobile.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = Mobile/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang.mobile;
+				PRODUCT_NAME = BamyanggangMobile;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -326,6 +443,15 @@
 			buildConfigurations = (
 				3D262638488D57DAEE9FDA3D /* Debug */,
 				16CDECD65B8050A52CBA1325 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6E94203809B8FC60ED49157E /* Build configuration list for PBXNativeTarget "BamyanggangMobile" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3468F500EED32DF681A86876 /* Debug */,
+				F3299730865F42AEB5A9964F /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -356,6 +482,10 @@
 		B4F0866A495B46904DB99817 /* BamyanggangServer */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = BamyanggangServer;
+		};
+		B701F80D7CD65BD7E5E981F4 /* BamyanggangProtocol */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BamyanggangProtocol;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

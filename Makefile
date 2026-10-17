@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app open cli serve bench test project clean
+.PHONY: app open mobile cli serve bench test project clean
 
 project:
 	xcodegen generate
@@ -16,6 +16,11 @@ app: project
 
 open: app
 	open $(APP)
+
+# iPhone / CarPlay dashboard, for the simulator (device builds: open the project in Xcode and pick a team)
+mobile: project
+	xcodebuild build -project Bamyanggang.xcodeproj -scheme BamyanggangMobile -configuration $(CONFIG) -derivedDataPath .build/xcode \
+		-destination 'generic/platform=iOS Simulator' -skipMacroValidation -skipPackagePluginValidation -quiet
 
 cli:
 	xcodebuild build $(PKG) -scheme bamyanggang -configuration $(CONFIG) $(XCFLAGS)

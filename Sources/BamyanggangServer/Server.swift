@@ -48,6 +48,7 @@ public enum Server {
       try json(ServerMetadataResponse(name: "bamyanggang", version: "0.1.0", extensions: OpenInference.extensions))
     }
     router.get("/v2/health/live") { _, _ in HTTPResponse.Status.ok }
+    router.get(RouterPath(ServerStatus.path)) { _, _ in try json(await engine.serverStatus()) }
     router.get("/v2/health/ready") { _, _ in HTTPResponse.Status.ok }
 
     router.get("/v2/models/{model}") { _, ctx in

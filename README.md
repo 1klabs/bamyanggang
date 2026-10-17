@@ -62,3 +62,15 @@ make test
 
 `Bamyanggang.xcodeproj` is generated from `project.yml` (`make project`); the app links the
 `BamyanggangServer` / `BamyanggangCore` products from this package.
+
+## iPhone / CarPlay dashboard
+
+`Mobile/` is an iPhone app (`make mobile` builds it for the simulator) that shows the server's own
+metrics: state, model, rate, p50/p99 latency, history, client, and graphs of latency, rate and
+bandwidth. Set the Mac's address in its Settings tab (`host` or `host:port`, default 8000). It reads
+`GET /bamyanggang/v1/status` once a second.
+
+On CarPlay it's a Driving Task app: CarPlay's list template, with each metric's recent history drawn
+into the item's image. Try it in the simulator with I/O → External Displays → CarPlay. On a device,
+Apple has to grant your team the CarPlay Driving Task entitlement
+(`com.apple.developer.carplay-driving-task`) first; pick the team in Xcode.
