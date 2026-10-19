@@ -32,6 +32,8 @@ public enum Server {
     defer { Task { _ = await wired.end() } }
 
     await engine.warmup()
+    let thermals = Task { await engine.monitorThermals() }
+    defer { thermals.cancel() }
     let app = Application(
       router: router(engine: engine),
       configuration: .init(address: .hostname(host, port: port), serverName: "bamyanggang"),

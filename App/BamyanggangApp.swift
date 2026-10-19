@@ -13,7 +13,7 @@ struct BamyanggangApp: App {
 
     Window("Bamyanggang", id: "dashboard") {
       DashboardView(server: server)
-        .frame(minWidth: 640, idealWidth: 720, minHeight: 520, idealHeight: 560)
+        .frame(minWidth: 760, idealWidth: 920, minHeight: 520, idealHeight: 560)
     }
     .windowToolbarStyle(.unified)
     .defaultLaunchBehavior(.presented)

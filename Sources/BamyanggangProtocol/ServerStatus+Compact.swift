@@ -7,8 +7,9 @@ extension ServerStatus {
   public static let bluetoothService = "4F1D5B7A-0C55-4B8C-9E0D-8A7B6C5D4E01"
   public static let bluetoothStatus = "4F1D5B7A-0C55-4B8C-9E0D-8A7B6C5D4E02"
   public static let compactMaxBytes = 512
-  static let compactVersion: UInt8 = 1
+  static let compactVersion: UInt8 = 2  // 2: + thermal
   static let compactLatencies = 100
+  static let compactThermalEvents = 4
 
   public enum CompactError: Error { case truncated, version(UInt8) }
 
@@ -45,6 +46,23 @@ extension ServerStatus {
     let latencies = recentLatencyMs.suffix(Self.compactLatencies)
     put(UInt8(latencies.count))
     for ms in latencies { put(UInt16(clamping: Int((ms * 100).rounded()))) }  // 0.01 ms
+    func put(celsius: Double?) { put(celsius.map { UInt16(clamping: Int(($0 * 100).rounded())) } ?? .max) }  // 0.01 °C
+    func put(level: ThermalPressure) { put(UInt8(ThermalPressure.allCases.firstIndex(of: level)!)) }
+    put(UInt8(thermal == nil ? 0 : 1))
+    if let thermal {
+      put(level: thermal.pressure)
+      put(celsius: thermal.socTempC)
+      put(celsius: thermal.socMaxTempC)
+      put(celsius: thermal.batteryTempC)
+      let events = thermal.events.suffix(Self.compactThermalEvents)
+      put(UInt8(events.count))
+      for e in events {
+        put(Float(e.uptimeSeconds))
+        put(level: e.pressure)
+        put(celsius: e.socMaxTempC)
+        put(Float(e.servingSeconds ?? .nan))
+      }
+    }
     return d
   }
 
@@ -65,7 +83,7 @@ extension ServerStatus {
       return String(decoding: d[i..<i + n], as: UTF8.self)
     }
     let version = try take(UInt8.self)
-    guard version == Self.compactVersion else { throw CompactError.version(version) }
+    guard version == 1 || version == Self.compactVersion else { throw CompactError.version(version) }
     let flags = try take(UInt8.self)
     let uptime = Double(bitPattern: try take(UInt64.self))
     let requests = Int(try take(UInt64.self)), errors = Int(try take(UInt32.self))
@@ -78,10 +96,31 @@ extension ServerStatus {
     let count = Int(try take(UInt8.self))
     var latencies: [Double] = []
     for _ in 0..<count { latencies.append(Double(try take(UInt16.self)) / 100) }
+    func celsius() throws -> Double? {
+      let v = try take(UInt16.self)
+      return v == .max ? nil : Double(v) / 100
+    }
+    func level() throws -> ThermalPressure {
+      ThermalPressure.allCases[min(Int(try take(UInt8.self)), ThermalPressure.allCases.count - 1)]
+    }
+    var thermal: ThermalStatus?
+    if version >= 2, try take(UInt8.self) != 0 {
+      let pressure = try level()
+      let soc = try celsius(), socMax = try celsius(), battery = try celsius()
+      var events: [ThermalEvent] = []
+      for _ in 0..<Int(try take(UInt8.self)) {
+        let at = Double(Float(bitPattern: try take(UInt32.self)))
+        let entered = try level(), temp = try celsius()
+        let serving = Double(Float(bitPattern: try take(UInt32.self)))
+        events.append(ThermalEvent(uptimeSeconds: at, pressure: entered, socMaxTempC: temp,
+                                   servingSeconds: serving.isNaN ? nil : serving))
+      }
+      thermal = ThermalStatus(socTempC: soc, socMaxTempC: socMax, batteryTempC: battery, pressure: pressure, events: events)
+    }
     self.init(modelName: name.isEmpty ? nil : name, modelCheckpoint: checkpoint, backend: backend, ready: flags & 1 != 0,
               uptimeSeconds: uptime, requests: requests, errors: errors, bytesIn: bytesIn, bytesOut: bytesOut,
               lastClient: client.isEmpty ? nil : client, secondsSinceLastRequest: flags & 8 != 0 ? since : nil,
               historyFrames: history, inferP50Ms: flags & 2 != 0 ? p50 : nil, inferP99Ms: flags & 4 != 0 ? p99 : nil,
-              recentLatencyMs: latencies)
+              recentLatencyMs: latencies, thermal: thermal)
   }
 }

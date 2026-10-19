@@ -72,7 +72,10 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   let status = ServerStatus(modelName: "m", modelCheckpoint: "c", backend: "mlx", ready: true, uptimeSeconds: 12.5,
                             requests: 3, errors: 0, bytesIn: 10, bytesOut: 2, lastClient: "10.47.0.1",
                             secondsSinceLastRequest: 0.1, historyFrames: 3, inferP50Ms: 25, inferP99Ms: 27,
-                            recentLatencyMs: [25, 26])
+                            recentLatencyMs: [25, 26],
+                            thermal: ThermalStatus(socTempC: 61.5, socMaxTempC: 70, batteryTempC: nil, pressure: .moderate,
+                                                   events: [ThermalEvent(uptimeSeconds: 10, pressure: .moderate,
+                                                                         socMaxTempC: 98, servingSeconds: 600)]))
   let json = try JSONEncoder().encode(status)
   #expect(String(decoding: json, as: UTF8.self).contains("\"uptime_s\":12.5"))
   #expect(try JSONDecoder().decode(ServerStatus.self, from: json) == status)
@@ -80,15 +83,25 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
 
 
 @Test func compactStatusFitsBluetoothAndRoundTrips() throws {
+  let events: [ThermalEvent] = (0..<6).map { i in
+    let pressure: ThermalPressure = i % 2 == 0 ? .moderate : .nominal
+    let serving: Double? = i == 5 ? nil : 300
+    return ThermalEvent(uptimeSeconds: Double(i * 60), pressure: pressure, socMaxTempC: 99, servingSeconds: serving)
+  }
+  let thermal = ThermalStatus(socTempC: 88.25, socMaxTempC: 101.5, batteryTempC: nil, pressure: .heavy, events: events)
+  let latencies: [Double] = (0..<120).map { 20 + Double($0) / 4 }
   let status = ServerStatus(modelName: "Cinque Terre Model v2", modelCheckpoint: String(repeating: "c", count: 100),
                             backend: "mlx", ready: true, uptimeSeconds: 12.5, requests: 1_000_000, errors: 1,
                             bytesIn: 5_000_000_000, bytesOut: 2, lastClient: "10.47.0.1", secondsSinceLastRequest: 0.5,
-                            historyFrames: 718, inferP50Ms: 25.5, inferP99Ms: 27.25,
-                            recentLatencyMs: (0..<120).map { 20 + Double($0) / 4 })
+                            historyFrames: 718, inferP50Ms: 25.5, inferP99Ms: 27.25, recentLatencyMs: latencies,
+                            thermal: thermal)
   let data = status.compactEncoded()
   #expect(data.count <= ServerStatus.compactMaxBytes)
   let back = try ServerStatus(compact: data)
   #expect(back.requests == status.requests && back.bytesIn == status.bytesIn && back.uptimeSeconds == status.uptimeSeconds)
   #expect(back.modelName == status.modelName && back.lastClient == status.lastClient && back.inferP99Ms == 27.25)
-  #expect(back.recentLatencyMs == Array(status.recentLatencyMs.suffix(100)))
+  #expect(back.recentLatencyMs == Array(latencies.suffix(100)))
+  let t = try #require(back.thermal)
+  #expect(t.pressure == .heavy && t.socMaxTempC == 101.5 && t.batteryTempC == nil)
+  #expect(t.events == Array(events.suffix(4)))
 }

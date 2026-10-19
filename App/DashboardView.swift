@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import BamyanggangProtocol
 import BamyanggangServer
 
 struct DashboardView: View {
@@ -24,6 +25,13 @@ struct DashboardView: View {
               .padding(6)
           } label: {
             Text("Bandwidth")
+          }
+          GroupBox {
+            TemperatureChart(samples: server.status.recentThermal)
+              .frame(height: 170)
+              .padding(6)
+          } label: {
+            Text("Temperature")
           }
         }
 
@@ -76,10 +84,16 @@ private struct SummaryBar: View {
       figure("Frames", server.status.requests.formatted())
       Divider()
       figure("Errors", "\(server.status.errors)", color: server.status.errors > 0 ? .red : nil)
+      Divider()
+      figure("SoC", thermal?.socTempC.map { String(format: "%.0f °C", $0) } ?? "—",
+             color: thermal.flatMap { $0.pressure.color })
+        .help(thermal.map { "Thermal pressure: \($0.pressure.rawValue)" } ?? "")
     }
     .frame(height: 58)
     .background(.bar)
   }
+
+  private var thermal: ThermalReading? { server.status.recentThermal.last }
 
   private var status: String {
     switch server.state {
@@ -169,6 +183,58 @@ private struct BandwidthChart: View {
   }
 }
 
+/// SoC mean and hottest sensor over the last 10 minutes; seconds the Mac was throttling shaded.
+private struct TemperatureChart: View {
+  let samples: [ThermalReading]
+
+  var body: some View {
+    Chart {
+      ForEach(Array(samples.enumerated()), id: \.offset) { i, r in
+        if r.pressure.isThrottling {
+          RectangleMark(xStart: .value("Second", i), xEnd: .value("Second", i + 1))
+            .foregroundStyle(r.pressure.color ?? .orange)
+            .opacity(0.2)
+        }
+        if let c = r.socMaxTempC {
+          LineMark(x: .value("Second", i), y: .value("°C", c), series: .value("Sensor", "Hottest"))
+            .foregroundStyle(by: .value("Sensor", "Hottest"))
+        }
+        if let c = r.socTempC {
+          LineMark(x: .value("Second", i), y: .value("°C", c), series: .value("Sensor", "Mean"))
+            .foregroundStyle(by: .value("Sensor", "Mean"))
+        }
+      }
+    }
+    .chartForegroundStyleScale(["Hottest": Color.orange, "Mean": Color.accentColor])
+    .chartLegend(position: .top, alignment: .leading)
+    .chartXScale(domain: 0...max(599, samples.count - 1))
+    .chartYScale(domain: 20...max(100, (samples.compactMap(\.socMaxTempC).max() ?? 0) + 5))
+    .chartXAxis(.hidden)
+    .chartYAxis {
+      AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
+        AxisGridLine()
+        AxisValueLabel { if let v = value.as(Double.self) { Text("\(Int(v)) °C") } }
+      }
+    }
+    .overlay {
+      if samples.isEmpty {
+        Text("No readings yet").foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+extension ThermalPressure {
+  /// nil while not throttling
+  var color: Color? {
+    switch self {
+    case .nominal: nil
+    case .moderate: .orange
+    case .heavy, .trapping, .sleeping: .red
+    }
+  }
+}
+
 // MARK: - Addresses
 
 private struct AddressList: View {
@@ -223,6 +289,11 @@ private struct SessionInfo: View {
       LabeledContent("Model", value: server.status.ready ? "Ready" : "Loading")
       LabeledContent("History", value: server.status.historyFrames > 0 ? "\(server.status.historyFrames.formatted()) frames" : "—")
       LabeledContent("Backend", value: "MLX \(server.device)")
+      LabeledContent("Thermal") {
+        Text(thermalSummary)
+          .foregroundStyle(server.status.recentThermal.last?.pressure.color ?? .primary)
+          .help(throttleHistory)
+      }
       LabeledContent("Checkpoint") {
         Text(server.status.modelCheckpoint.split(separator: "/").last.map(String.init) ?? "—")
           .help(server.status.modelCheckpoint)
@@ -230,5 +301,40 @@ private struct SessionInfo: View {
       }
     }
     .font(.callout)
+  }
+
+  /// e.g. "Nominal · 72 °C max" / "Moderate since 12m into a drive, at 98 °C"
+  private var thermalSummary: String {
+    guard let now = server.status.recentThermal.last else { return "—" }
+    let max = now.socMaxTempC.map { String(format: " · %.0f °C max", $0) } ?? ""
+    guard now.pressure.isThrottling, let entered = server.status.thermalEvents.last else {
+      return now.pressure.rawValue.capitalized + max
+    }
+    return now.pressure.rawValue.capitalized + Self.describe(entered)
+  }
+
+  /// every recorded pressure change, for the tooltip
+  private var throttleHistory: String {
+    let events = server.status.thermalEvents
+    guard !events.isEmpty else { return "No thermal pressure changes since the server started" }
+    return events.map { e in
+      "\(e.pressure.rawValue.capitalized) at \(Duration.seconds(e.uptimeSeconds).short) uptime" + Self.describe(e)
+    }.joined(separator: "\n")
+  }
+
+  private static func describe(_ e: ThermalEvent) -> String {
+    let serving = e.servingSeconds.map { " after \(Duration.seconds($0).short) serving" } ?? ""
+    let temp = e.socMaxTempC.map { String(format: " at %.0f °C", $0) } ?? ""
+    return serving + temp
+  }
+}
+
+extension Duration {
+  /// "42s", "12m", "1h 5m"
+  var short: String {
+    let s = Int(components.seconds)
+    if s < 60 { return "\(s)s" }
+    if s < 3600 { return "\(s / 60)m" }
+    return "\(s / 3600)h \(s % 3600 / 60)m"
   }
 }

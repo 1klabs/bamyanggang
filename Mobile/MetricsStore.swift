@@ -9,6 +9,8 @@ import Observation
 final class MetricsStore {
   static let shared = MetricsStore()
   static let historyLength = 120
+  /// temperatures change slowly: 10 minutes
+  static let thermalHistoryLength = 600
   static let defaultPort = 8000
 
   enum Connection: Equatable {
@@ -45,6 +47,8 @@ final class MetricsStore {
   private(set) var rateHz: Double?
   private(set) var bandwidth: Bandwidth?
   private(set) var bandwidthHistory: [Bandwidth] = []
+  /// one reading per poll, oldest first
+  private(set) var thermalHistory: [ThermalStatus] = []
 
   private var previous: ServerStatus?
   private var task: Task<Void, Never>?
@@ -97,6 +101,7 @@ final class MetricsStore {
     rateHz = nil
     bandwidth = nil
     bandwidthHistory = []
+    thermalHistory = []
     bluetooth.disconnect()
     guard screens > 0 else { return }
     if transport == .bluetooth {
@@ -160,7 +165,9 @@ final class MetricsStore {
       bandwidthHistory = Array((bandwidthHistory + [bw]).suffix(Self.historyLength))
     } else if previous != nil {  // the server restarted
       bandwidthHistory = []
+      thermalHistory = []
     }
+    if let t = s.thermal { thermalHistory = Array((thermalHistory + [t]).suffix(Self.thermalHistoryLength)) }
     previous = s
     status = s
     connection = .connected

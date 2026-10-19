@@ -33,18 +33,19 @@ final class CarPlayDashboard {
   private let latency = CPListItem(text: nil, detailText: nil)
   private let rate = CPListItem(text: nil, detailText: nil)
   private let bandwidth = CPListItem(text: nil, detailText: nil)
+  private let temperature = CPListItem(text: nil, detailText: nil)
   private let session = CPListItem(text: nil, detailText: nil)
   private var timer: Timer?
 
   init(traits: UITraitCollection) {
     self.traits = traits
-    let items = [state, latency, rate, bandwidth, session]
+    let items = [state, latency, rate, bandwidth, temperature, session]
     for item in items {
       item.handler = { _, completion in completion() }  // nothing to open; just metrics
     }
     template = CPListTemplate(title: "밤양갱", sections: [
       CPListSection(items: [state]),
-      CPListSection(items: [latency, rate, bandwidth], header: String(localized: "Metrics"), sectionIndexTitle: nil),
+      CPListSection(items: [latency, rate, bandwidth, temperature], header: String(localized: "Metrics"), sectionIndexTitle: nil),
       CPListSection(items: [session], header: String(localized: "Session"), sectionIndexTitle: nil),
     ])
     template.emptyViewTitleVariants = [String(localized: "Set the server on your iPhone")]
@@ -89,6 +90,15 @@ final class CarPlayDashboard {
                                         (store.bandwidthHistory.map(\.mbpsOut), .systemGray)],
                                        size: size, scale: scale, dark: dark))
 
+    let thermal = s?.thermal
+    temperature.setText(String(localized: "SoC \(format(thermal?.socTempC, "%.0f °C")) · \(thermal?.pressure.rawValue.capitalized ?? "—")"))
+    temperature.setDetailText(thermal?.events.last.map { e in
+      String(localized: "\(e.pressure.rawValue.capitalized) \(DashboardView.describe(e, now: s?.uptimeSeconds ?? 0))")
+    } ?? String(localized: "hottest \(format(thermal?.socMaxTempC, "%.0f °C"))"))
+    temperature.setImage(Sparkline.image([(store.thermalHistory.compactMap(\.socMaxTempC), .systemOrange),
+                                          (store.thermalHistory.compactMap(\.socTempC), .systemBlue)],
+                                         size: size, scale: scale, dark: dark, floor: 20))
+
     session.setText(String(localized: "History \(s.map { "\($0.historyFrames)" } ?? "—") frames"))
     session.setDetailText(s?.lastClient.map { String(localized: "client \($0)") })
   }
@@ -100,7 +110,9 @@ final class CarPlayDashboard {
 
 /// A small line graph of recent values, for CarPlay list item images.
 enum Sparkline {
-  static func image(_ series: [([Double], UIColor)], size: CGSize, scale: CGFloat, dark: Bool) -> UIImage {
+  /// `floor`: the value at the bottom edge (temperatures don't start at 0)
+  static func image(_ series: [([Double], UIColor)], size: CGSize, scale: CGFloat, dark: Bool,
+                    floor: Double = 0) -> UIImage {
     let format = UIGraphicsImageRendererFormat()
     format.scale = scale
     format.opaque = false
@@ -110,12 +122,12 @@ enum Sparkline {
       UIColor.secondaryLabel.resolvedColor(with: traits).withAlphaComponent(0.25).setFill()
       ctx.fill(CGRect(x: rect.minX, y: rect.maxY, width: rect.width, height: 1))
       let values = series.flatMap(\.0)
-      guard let top = values.max(), top > 0 else { return }
+      guard let top = values.max(), top > floor else { return }
       for (points, color) in series where points.count > 1 {
         let path = UIBezierPath()
         for (i, v) in points.enumerated() {
           let p = CGPoint(x: rect.minX + rect.width * CGFloat(i) / CGFloat(points.count - 1),
-                          y: rect.maxY - rect.height * CGFloat(v / top))
+                          y: rect.maxY - rect.height * CGFloat(max(0, v - floor) / (top - floor)))
           if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
         }
         color.resolvedColor(with: traits).setStroke()

@@ -26,11 +26,13 @@ public struct ServerStatus: Codable, Sendable, Equatable {
   public var inferP99Ms: Double?
   /// most recent inference times, oldest first
   public var recentLatencyMs: [Double]
+  /// temperatures and throttling; nil where the server can't read them
+  public var thermal: ThermalStatus?
 
   public init(modelName: String?, modelCheckpoint: String, backend: String, ready: Bool, uptimeSeconds: Double,
               requests: Int, errors: Int, bytesIn: Int, bytesOut: Int, lastClient: String?,
               secondsSinceLastRequest: Double?, historyFrames: Int, inferP50Ms: Double?, inferP99Ms: Double?,
-              recentLatencyMs: [Double]) {
+              recentLatencyMs: [Double], thermal: ThermalStatus? = nil) {
     self.modelName = modelName
     self.modelCheckpoint = modelCheckpoint
     self.backend = backend
@@ -46,12 +48,13 @@ public struct ServerStatus: Codable, Sendable, Equatable {
     self.inferP50Ms = inferP50Ms
     self.inferP99Ms = inferP99Ms
     self.recentLatencyMs = recentLatencyMs
+    self.thermal = thermal
   }
 
   enum CodingKeys: String, CodingKey {
     case modelName = "model_name", modelCheckpoint = "model_checkpoint", backend, ready
     case uptimeSeconds = "uptime_s", requests, errors, bytesIn = "bytes_in", bytesOut = "bytes_out"
     case lastClient = "last_client", secondsSinceLastRequest = "since_last_request_s", historyFrames = "history_frames"
-    case inferP50Ms = "infer_p50_ms", inferP99Ms = "infer_p99_ms", recentLatencyMs = "recent_latency_ms"
+    case inferP50Ms = "infer_p50_ms", inferP99Ms = "infer_p99_ms", recentLatencyMs = "recent_latency_ms", thermal
   }
 }

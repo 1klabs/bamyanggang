@@ -22,6 +22,10 @@ public struct EngineStatus: Sendable, Equatable {
   public var inferP99Ms: Double?
   /// Most recent inference times, oldest first (for the dashboard chart).
   public var recentLatencyMs: [Double] = []
+  /// one reading a second, oldest first (the last 10 minutes)
+  public var recentThermal: [ThermalReading] = []
+  /// thermal pressure changes, oldest first: when throttling started and stopped
+  public var thermalEvents: [ThermalEvent] = []
 
   public init() {}
 }
@@ -35,12 +39,21 @@ public actor Engine {
   /// The device keeps several requests in flight, so a frame can arrive before the one ahead of
   /// it; it waits this long for its turn before the missing one counts as lost.
   private static let reorderWindowNs: UInt64 = 150_000_000
+  /// a gap this long between frames ends a drive, for `ThermalEvent.servingSeconds`
+  private static let servingGapNs: UInt64 = 5_000_000_000
+  private static let thermalWindow = 600
+  private static let thermalEventsKept = 20
 
   private let model: DrivingModel
   private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
   private var status = EngineStatus()
   private var latencies: [Double] = []
   private let started = DispatchTime.now().uptimeNanoseconds
+  /// when the comma's current unbroken stream of frames began
+  private var servingSince: UInt64?
+  private var lastFrame: UInt64 = 0
+  /// inference times since the last thermal reading
+  private var sinceThermal: [Double] = []
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
@@ -101,6 +114,38 @@ public actor Engine {
     return s
   }
 
+  /// Samples the temperature sensors once a second until cancelled, logging while the comma is
+  /// streaming (see `ThermalLog`). The sensor reads happen off the actor, between inferences.
+  public nonisolated func monitorThermals() async {
+    let sensors = ThermalSensors()
+    let log = ThermalLog()
+    while !Task.isCancelled {
+      let row = await recordThermal(sensors.read())
+      if let row { log.append(row) }
+      try? await Task.sleep(for: .seconds(1))
+    }
+  }
+
+  private func recordThermal(_ reading: ThermalReading) -> ThermalRow? {
+    let now = DispatchTime.now().uptimeNanoseconds
+    let uptime = Double(now - started) / 1e9
+    let serving = servingSince.flatMap { now - lastFrame < Self.servingGapNs ? Double(now - $0) / 1e9 : nil }
+    let previous = status.recentThermal.last?.pressure ?? .nominal
+    let changed = reading.pressure != previous
+    if changed {
+      status.thermalEvents.append(ThermalEvent(uptimeSeconds: uptime, pressure: reading.pressure,
+                                               socMaxTempC: reading.socMaxTempC, servingSeconds: serving))
+      status.thermalEvents = Array(status.thermalEvents.suffix(Self.thermalEventsKept))
+    }
+    status.recentThermal = Array((status.recentThermal + [reading]).suffix(Self.thermalWindow))
+    let frames = sinceThermal
+    sinceThermal.removeAll(keepingCapacity: true)
+    guard !frames.isEmpty || changed || reading.pressure.isThrottling else { return nil }
+    return ThermalRow(date: Date(), uptimeSeconds: uptime, reading: reading, frames: frames.count,
+                      inferMeanMs: frames.isEmpty ? nil : frames.reduce(0, +) / Double(frames.count),
+                      inferMaxMs: frames.max(), servingSeconds: serving)
+  }
+
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
   public func serverStatus() -> ServerStatus {
     let s = snapshot()
@@ -109,7 +154,11 @@ public actor Engine {
       uptimeSeconds: Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9,
       requests: s.requests, errors: s.errors, bytesIn: s.bytesIn, bytesOut: s.bytesOut, lastClient: s.lastClient,
       secondsSinceLastRequest: s.lastRequest.map { Date().timeIntervalSince($0) }, historyFrames: s.historyFrames,
-      inferP50Ms: s.inferP50Ms, inferP99Ms: s.inferP99Ms, recentLatencyMs: s.recentLatencyMs)
+      inferP50Ms: s.inferP50Ms, inferP99Ms: s.inferP99Ms, recentLatencyMs: s.recentLatencyMs,
+      thermal: s.recentThermal.last.map {
+        ThermalStatus(socTempC: $0.socTempC, socMaxTempC: $0.socMaxTempC, batteryTempC: $0.batteryTempC,
+                      pressure: $0.pressure, events: s.thermalEvents)
+      })
   }
 
   func recordError() {
@@ -151,7 +200,11 @@ public actor Engine {
     let result = session.step(frame, seq: req.request.id.flatMap(Int.init), start: start)
     if params["sequence_end"]?.bool == true { sessions[sequenceId] = nil }
 
-    let micros = (DispatchTime.now().uptimeNanoseconds - t0) / 1000
+    let t1 = DispatchTime.now().uptimeNanoseconds
+    let micros = (t1 - t0) / 1000
+    if servingSince == nil || t1 - lastFrame >= Self.servingGapNs { servingSince = t1 }
+    lastFrame = t1
+    sinceThermal.append(Double(micros) / 1000)
     latencies.append(Double(micros) / 1000)
     if latencies.count > Self.latencyWindow { latencies.removeFirst(latencies.count - Self.latencyWindow) }
     status.requests += 1

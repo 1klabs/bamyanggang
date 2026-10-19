@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Bench.self, Profile.self],
+    subcommands: [Serve.self, Bench.self, Profile.self, Soak.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -132,5 +132,66 @@ struct Profile: AsyncParsableCommand {
     }
     print("slowest nodes:")
     for r in rows.prefix(top) { print(String(format: "  %-40@ %-18@ %6.2f ms", r.name as NSString, r.op as NSString, r.ms)) }
+  }
+}
+
+/// Runs the model like a drive does (one frame every 50ms) and reports temperatures, step times
+/// and thermal pressure as they go, to see when and how hard this Mac throttles.
+struct Soak: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Sustained 20Hz model load, reporting temperature and throttling.")
+
+  @Option(help: "Model directory from tools/onnx2mlx.py.") var model = "Models/big_driving"
+  @Option(help: "Minutes to run.") var minutes = 20.0
+  @Option(help: "Frames per second (the comma sends 20).") var hz = 20.0
+  @Option(help: "Seconds between report lines.") var every = 30.0
+
+  func run() async throws {
+    let driving = try DrivingModel(directory: URL(fileURLWithPath: model))
+    let frame = Dictionary(uniqueKeysWithValues: driving.inputs.map {
+      ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
+    })
+    let sensors = ThermalSensors()
+    var state = driving.initialState()
+    let period = UInt64(1e9 / hz)
+    let start = DispatchTime.now().uptimeNanoseconds
+    let end = start + UInt64(minutes * 60e9)
+    var next = start, nextReport = start, nextRead = start
+    var steps: [Double] = []
+    var late = 0
+    var pressure = sensors.read().pressure
+    func elapsed(_ t: UInt64) -> String { String(format: "%5.1fm", Double(t - start) / 60e9) }
+    func celsius(_ v: Double?) -> String { v.map { String(format: "%5.1f", $0) } ?? "    —" }
+    print("  time  steps  p50 ms  p90 ms  max ms  late   soc °C  max °C  batt °C  pressure")
+    while true {
+      let now = DispatchTime.now().uptimeNanoseconds
+      guard now < end else { break }
+      if now < next { try await Task.sleep(nanoseconds: next - now) }
+      next += period
+      let t0 = DispatchTime.now().uptimeNanoseconds
+      if t0 > next { late += 1; next = t0 }  // can't keep up: don't queue a burst behind it
+      let (out, newState) = driving.step(frame, state: state)
+      eval([out] + newState)
+      state = newState
+      let t1 = DispatchTime.now().uptimeNanoseconds
+      steps.append(Double(t1 - t0) / 1e6)
+      if t1 >= nextRead {
+        nextRead += 1_000_000_000
+        let r = sensors.read()
+        if r.pressure != pressure {
+          print("\(elapsed(t1))  thermal pressure \(pressure.rawValue) → \(r.pressure.rawValue) at SoC max \(celsius(r.socMaxTempC)) °C")
+          pressure = r.pressure
+        }
+        if t1 >= nextReport, !steps.isEmpty {
+          nextReport += UInt64(every * 1e9)
+          let sorted = steps.sorted()
+          print(String(format: "%@  %5d  %6.2f  %6.2f  %6.2f  %4d   %@   %@    %@  %@", elapsed(t1), steps.count,
+                       sorted[sorted.count / 2], sorted[sorted.count * 9 / 10], sorted.last!, late,
+                       celsius(r.socTempC), celsius(r.socMaxTempC), celsius(r.batteryTempC), r.pressure.rawValue))
+          fflush(stdout)
+          steps.removeAll(keepingCapacity: true)
+          late = 0
+        }
+      }
+    }
   }
 }
