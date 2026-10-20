@@ -10,6 +10,7 @@ struct BamyanggangMobileApp: App {
     WindowGroup {
       TabView {
         Tab("Dashboard", systemImage: "gauge.with.dots.needle.67percent") { DashboardView() }
+        Tab("Session", systemImage: "list.bullet.rectangle") { SessionView() }
         Tab("Settings", systemImage: "gear") { SettingsView() }
       }
       .environment(MetricsStore.shared)
