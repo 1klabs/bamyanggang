@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from safetensors_io import write_safetensors  # noqa: E402
 
 MAGIC, ALIGNMENT = b"SPTGPLN1", 256
-DTYPES = {"F16": np.float16, "F32": np.float32, "I64": np.int64, "BOOL": np.bool_}
+DTYPES = {"F16": np.float16, "F32": np.float32, "I64": np.int64, "BOOL": np.bool_, "U8": np.uint8}
 
 
 class _DataOnly(pickle.Unpickler):
