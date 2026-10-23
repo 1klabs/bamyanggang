@@ -224,6 +224,7 @@ struct Verify: AsyncParsableCommand {
 
   @Option(help: "Model directory (graph.json, weights.safetensors, reference.safetensors).") var model = "Models/big_driving"
   @Option(help: "Also print every value of these output slices, model vs reference.") var show: [String] = []
+  @Option(help: "Write the step's outputs, model and reference, to this .npy-free raw float32 file pair (prefix).") var dump: String?
 
   func run() async throws {
     let directory = URL(fileURLWithPath: model)
@@ -244,6 +245,10 @@ struct Verify: AsyncParsableCommand {
       eval([out] + next)
       let got = out.asType(.float32).reshaped([-1]).asArray(Float.self)
       let want = ref["\(step).out.outputs"]!.asType(.float32).reshaped([-1]).asArray(Float.self)
+      if let dump {
+        try got.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).model.f32")) }
+        try want.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).ref.f32")) }
+      }
       print("step \(step)        slice  corr     relErr   (meanAbs / mean|ref|)")
       for (name, lo, hi) in slices where hi <= got.count && hi > lo {
         let (c, r) = compare(Array(got[lo..<hi]), Array(want[lo..<hi]))
@@ -251,6 +256,10 @@ struct Verify: AsyncParsableCommand {
         if show.contains(name) {
           print("    model:     " + got[lo..<hi].prefix(16).map { String(format: "%.4f", $0) }.joined(separator: " "))
           print("    reference: " + want[lo..<hi].prefix(16).map { String(format: "%.4f", $0) }.joined(separator: " "))
+          let errs = zip(got[lo..<hi], want[lo..<hi]).map { abs(Double($0) - Double($1)) }.sorted()
+          let scale = want[lo..<hi].map { abs(Double($0)) }.reduce(0, +) / Double(hi - lo)
+          print(String(format: "    |err| / mean|ref|: median %.4f  p90 %.4f  p99 %.4f  max %.4f", errs[errs.count / 2] / scale,
+                       errs[errs.count * 9 / 10] / scale, errs[errs.count * 99 / 100] / scale, errs.last! / scale))
         }
       }
       for (spec, value) in zip(driving.states, next) {
