@@ -292,8 +292,10 @@ def main():
   meta = graph.setdefault("metadata", {})
   if args.name:
     meta["model_name"] = args.name
-  if "model_checkpoint" in extras.get("metadata", {}):
-    meta["model_checkpoint"] = extras["metadata"]["model_checkpoint"]
+  inner = extras.get("metadata", {})
+  inner = inner.get("metadata", inner)  # the artifact nests openpilot's metadata one level down
+  if "model_checkpoint" in inner:
+    meta["model_checkpoint"] = inner["model_checkpoint"]
   (args.out / "graph.json").write_text(json.dumps(graph))
 
   # the artifact's compile-time check, as step 0 of reference.safetensors
