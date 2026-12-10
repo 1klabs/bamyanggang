@@ -1,4 +1,6 @@
-# bamyanggang 🌰
+<p align="center">
+  <img src="docs/banner.expanded.svg" alt="bamyanggang (밤양갱): runs openpilot's big driving model on a Mac on the same network" width="1280" />
+</p>
 
 밤양갱: chestnut(밤) without the Chestnut. Runs openpilot's big driving model on a Mac on the same network
 ("GPU on LAN"), so you don't need a Chestnut eGPU.
