@@ -11,7 +11,7 @@ extension ServerStatus {
   static let compactLatencies = 100
   static let compactThermalEvents = 4
 
-  public enum CompactError: Error { case truncated, version(UInt8) }
+  public enum CompactError: Error { case truncated, version(UInt8), outOfRange }
 
   public func compactEncoded() -> Data {
     var d = Data()
@@ -86,8 +86,13 @@ extension ServerStatus {
     guard version == 1 || version == Self.compactVersion else { throw CompactError.version(version) }
     let flags = try take(UInt8.self)
     let uptime = Double(bitPattern: try take(UInt64.self))
-    let requests = Int(try take(UInt64.self)), errors = Int(try take(UInt32.self))
-    let bytesIn = Int(try take(UInt64.self)), bytesOut = Int(try take(UInt64.self))
+    // Int(UInt64) traps past Int.max: any nearby peripheral can advertise this service.
+    func u64() throws -> Int {
+      guard let n = Int(exactly: try take(UInt64.self)) else { throw CompactError.outOfRange }
+      return n
+    }
+    let requests = try u64(), errors = Int(try take(UInt32.self))
+    let bytesIn = try u64(), bytesOut = try u64()
     let history = Int(try take(UInt32.self))
     let p50 = Double(Float(bitPattern: try take(UInt32.self)))
     let p99 = Double(Float(bitPattern: try take(UInt32.self)))
