@@ -187,17 +187,24 @@ public actor Engine {
 
   func infer(_ req: DecodedInferRequest, client: String?) async throws -> (InferResponse, [String: [Float]]) {
     await waitForTurn(req)
+    let params = req.request.parameters ?? [:]
+    let sequenceId = params["sequence_id"]?.int ?? 0
+    let start = params["sequence_start"]?.bool ?? false
+    let seq = req.request.id.flatMap(Int.init)
+    // A frame older than one already run (it lost the 150ms reorder wait) would push stale features
+    // into the history queue; its answer is too late for modeld anyway. Only for clients that name their
+    // sequence: a bare OIP client's id is opaque (constant, or restarting from 0).
+    if !start, params["sequence_id"] != nil, let seq, let last = sessions[sequenceId]?.session.lastSeq, seq <= last {
+      throw InferError.staleFrame(seq: seq, last: last)
+    }
     let t0 = DispatchTime.now().uptimeNanoseconds
     var frame: [String: MLXArray] = [:]
     for (meta, spec) in zip(inputs, model.inputs) {
       frame[meta.name] = MLXArray(try req.tensor(meta), spec.shape, dtype: DrivingModel.dtype(spec.dtype))
     }
 
-    let params = req.request.parameters ?? [:]
-    let sequenceId = params["sequence_id"]?.int ?? 0
-    let start = params["sequence_start"]?.bool ?? false
     let session = self.session(for: sequenceId, start: start)
-    let result = session.step(frame, seq: req.request.id.flatMap(Int.init), start: start)
+    let result = session.step(frame, seq: seq, start: start)
     if params["sequence_end"]?.bool == true { sessions[sequenceId] = nil }
 
     let t1 = DispatchTime.now().uptimeNanoseconds

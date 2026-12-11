@@ -105,3 +105,36 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   #expect(t.pressure == .heavy && t.socMaxTempC == 101.5 && t.batteryTempC == nil)
   #expect(t.events == Array(events.suffix(4)))
 }
+
+@Test func rejectsHostileRequestsWithoutTrapping() throws {
+  func decode(_ inputs: [InferInputTensor], blob: Data = Data()) throws {
+    let (body, headerLen) = try binaryBody(InferRequest(inputs: inputs), [blob])
+    _ = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
+  }
+  #expect(throws: InferError.badShape(name: "x", shape: [-4])) {
+    try decode([InferInputTensor(name: "x", shape: [-4], datatype: .uint8, parameters: ["binary_data_size": .int(-4)])])
+  }
+  #expect(throws: InferError.badShape(name: "x", shape: [1 << 32, 1 << 32])) {
+    try decode([InferInputTensor(name: "x", shape: [1 << 32, 1 << 32], datatype: .uint8, parameters: ["binary_data_size": .int(0)])])
+  }
+  #expect(throws: InferError.badValue(name: "x", value: 1e10)) {
+    try decode([InferInputTensor(name: "x", shape: [1], datatype: .int32, data: [1e10])])
+  }
+  #expect(throws: InferError.badValue(name: "x", value: 1e300)) {
+    try decode([InferInputTensor(name: "x", shape: [1], datatype: .uint8, data: [1e300])])
+  }
+  #expect(throws: InferError.duplicateInput("x")) {
+    try decode([InferInputTensor(name: "x", shape: [1], datatype: .uint8, parameters: ["binary_data_size": .int(1)]),
+                InferInputTensor(name: "x", shape: [4], datatype: .uint8, parameters: ["binary_data_size": .int(4)])],
+               blob: Data(count: 5))
+  }
+}
+
+@Test func compactDecoderRejectsCountsPastIntMax() throws {
+  let status = ServerStatus(modelName: nil, modelCheckpoint: "", backend: "mlx", ready: true, uptimeSeconds: 1, requests: 1,
+                            errors: 0, bytesIn: 0, bytesOut: 0, lastClient: nil, secondsSinceLastRequest: nil,
+                            historyFrames: 0, inferP50Ms: nil, inferP99Ms: nil, recentLatencyMs: [], thermal: nil)
+  var data = status.compactEncoded()
+  data.replaceSubrange(10..<18, with: [UInt8](repeating: 0xFF, count: 8))  // requests, after version, flags, uptime
+  #expect(throws: ServerStatus.CompactError.self) { try ServerStatus(compact: data) }
+}

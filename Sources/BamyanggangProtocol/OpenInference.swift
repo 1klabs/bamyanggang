@@ -221,6 +221,10 @@ public enum InferError: Error, Equatable, CustomStringConvertible {
   case binarySizeMismatch(name: String, expected: Int, got: Int)
   case missingData(String)
   case trailingBytes(Int)
+  case badShape(name: String, shape: [Int])
+  case duplicateInput(String)
+  case badValue(name: String, value: Double)
+  case staleFrame(seq: Int, last: Int)
 
   public var description: String {
     switch self {
@@ -231,6 +235,10 @@ public enum InferError: Error, Equatable, CustomStringConvertible {
     case .binarySizeMismatch(let n, let e, let g): "input '\(n)' has \(g) bytes, expected \(e)"
     case .missingData(let n): "input '\(n)' has neither binary_data_size nor data"
     case .trailingBytes(let n): "\(n) unconsumed bytes after binary tensors"
+    case .badShape(let n, let s): "input '\(n)' has invalid shape \(s)"
+    case .duplicateInput(let n): "input '\(n)' given more than once"
+    case .badValue(let n, let v): "input '\(n)' value \(v) out of range for its datatype"
+    case .staleFrame(let seq, let last): "frame \(seq) arrived after frame \(last) already ran"
     }
   }
 }
@@ -249,9 +257,15 @@ public struct DecodedInferRequest: Sendable {
     var offset = body.startIndex + split
     var tensors: [String: Data] = [:]
     for input in request.inputs {
-      let expected = input.shape.reduce(1, *) * input.datatype.byteSize
+      guard tensors[input.name] == nil else { throw InferError.duplicateInput(input.name) }
+      var expected = input.datatype.byteSize
+      for dim in input.shape {
+        let (product, overflow) = expected.multipliedReportingOverflow(by: dim)
+        guard dim >= 0, !overflow else { throw InferError.badShape(name: input.name, shape: input.shape) }
+        expected = product
+      }
       if let size = input.parameters?["binary_data_size"]?.int {
-        guard size == expected, offset + size <= body.endIndex else {
+        guard size == expected, size <= body.endIndex - offset else {
           throw InferError.binarySizeMismatch(name: input.name, expected: expected, got: min(size, body.endIndex - offset))
         }
         tensors[input.name] = Data(body[offset..<offset + size])
@@ -267,17 +281,24 @@ public struct DecodedInferRequest: Sendable {
   }
 
   private static func pack(_ values: [Double], as type: Datatype, name: String, expected: Int) throws -> Data {
-    var out = Data(capacity: values.count * type.byteSize)
+    guard values.count * type.byteSize == expected else {
+      throw InferError.binarySizeMismatch(name: name, expected: expected, got: values.count * type.byteSize)
+    }
+    var out = Data(capacity: expected)
     for v in values {
+      // Int(v) traps on NaN, infinities and values past the type's range; reject those instead.
+      func integer<T: FixedWidthInteger>(_: T.Type) throws -> T {
+        guard let i = T(exactly: v.rounded(.towardZero)) else { throw InferError.badValue(name: name, value: v) }
+        return i
+      }
       switch type {
-      case .bool, .uint8: out.append(UInt8(clamping: Int(v)))
-      case .int32: withUnsafeBytes(of: Int32(v).littleEndian) { out.append(contentsOf: $0) }
-      case .int64: withUnsafeBytes(of: Int64(v).littleEndian) { out.append(contentsOf: $0) }
+      case .bool, .uint8: out.append(UInt8(clamping: try integer(Int64.self)))
+      case .int32: withUnsafeBytes(of: try integer(Int32.self).littleEndian) { out.append(contentsOf: $0) }
+      case .int64: withUnsafeBytes(of: try integer(Int64.self).littleEndian) { out.append(contentsOf: $0) }
       case .fp16: withUnsafeBytes(of: Float16(v).bitPattern.littleEndian) { out.append(contentsOf: $0) }
       case .fp32: withUnsafeBytes(of: Float(v).bitPattern.littleEndian) { out.append(contentsOf: $0) }
       }
     }
-    guard out.count == expected else { throw InferError.binarySizeMismatch(name: name, expected: expected, got: out.count) }
     return out
   }
 
