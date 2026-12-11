@@ -27,6 +27,8 @@ targets:
       properties:
         CFBundleDisplayName: 밤양갱
         NSBluetoothAlwaysUsageDescription: Lets the iPhone app show this server's metrics over Bluetooth.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.developer-tools
     settings:
@@ -57,6 +59,8 @@ targets:
       properties:
         CFBundleDisplayName: 밤양갱
         UILaunchScreen: {}
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # the server is a Mac on the LAN / Tailscale, over plain HTTP
         NSAppTransportSecurity:

@@ -1,0 +1,132 @@
+# Bamyanggang.app in a disk image: built, tested, signed and notarized for every v* tag and published as its
+# release; for a pull request that touches the build, the same, kept as the run's artifact.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [.github/**, Makefile, project.yml, Package.swift, Package.resolved, tools/dmg.py]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Bamyanggang.app
+    # Icon Composer's .icon needs the macOS 26 image's actool; MLX needs Apple silicon, which it is.
+    runs-on: macos-26
+    # A signing step waiting on a prompt nobody answers would hold the runner for six hours.
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      # v1.2.3 → 1.2.3; anything else says project.yml's version.
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      NAME: bamyanggang_${{ github.ref_type == 'tag' && github.ref_name || 'test' }}_darwin_arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          # MLX's Metal shaders (see the Makefile)
+          xcodebuild -downloadComponent MetalToolchain
+          brew install xcodegen
+          echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+      - name: test
+        run: make test
+      # Without these secrets (a fork's pull request) the app is signed ad hoc and not notarized.
+      # MACOS_CERT_P12: the Developer ID Application certificate and its key, a .p12 in base64; MACOS_CERT_PASSWORD.
+      - name: certificate
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          if [ -z "$P12" ]; then echo "no certificate: signing ad hoc"; echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"; exit 0; fi
+          kc="$RUNNER_TEMP/sign.keychain-db" pass=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          test -n "$id"
+          echo "SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: build
+        run: |
+          make signed-app
+          said=$(plutil -extract CFBundleShortVersionString raw .build/Bamyanggang.app/Contents/Info.plist)
+          echo "version $said"
+          [ -z "$VERSION" ] || [ "$said" = "$VERSION" ]
+          lipo .build/Bamyanggang.app/Contents/MacOS/Bamyanggang -verify_arch arm64
+      # NOTARY_KEY: an App Store Connect API key (.p8) in base64; NOTARY_KEY_ID, NOTARY_ISSUER: its ids.
+      - name: package
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          mkdir -p out
+          # dmgbuild writes the disk image's window layout itself: a runner has no Finder to script.
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet dmgbuild==1.6.5
+          export PATH="$RUNNER_TEMP/dmgbuild/bin:$PATH"
+          if [ "$SIGN_IDENTITY" = "-" ] || [ -z "$NOTARY_KEY" ]; then
+            echo "::warning::no certificate or no notary key: Bamyanggang.app and its disk image are not notarized"
+            make dmg
+            mv .build/bamyanggang.dmg "out/$NAME.dmg"
+            exit 0
+          fi
+          # Notarized and stapled, the app and its disk image open without Gatekeeper's warning, offline too:
+          # the app first, so the image carries it stapled, then the image.
+          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          auth=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+          field() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read().strip() or "{}").get(sys.argv[1], ""))' "$1" || true; }
+          # notarize SUBMITTED STAPLED: sends SUBMITTED to Apple and staples STAPLED once it is accepted. Past 20
+          # minutes it ships signed, and Gatekeeper finds the ticket online later.
+          notarize() {
+            local id status= res
+            id=$(xcrun notarytool submit "$1" "${auth[@]}" --output-format json | field id)
+            echo "submission of $1: ${id:-none}"
+            for _ in $(seq 40); do
+              [ -n "$id" ] || break
+              res=$(xcrun notarytool info "$id" "${auth[@]}" --output-format json || true)
+              status=$(field status <<< "$res")
+              echo "$(date +%T) ${status:-no answer}"
+              case $status in Accepted | Invalid | Rejected) break ;; esac
+              sleep 30
+            done
+            case $status in
+            Accepted)
+              xcrun stapler staple "$2"
+              xcrun stapler validate "$2" ;;
+            Invalid | Rejected)
+              xcrun notarytool log "$id" "${auth[@]}"
+              exit 1 ;;
+            *) echo "::warning::$2 is not notarized yet (${status:-no answer}): shipping it signed, not stapled" ;;
+            esac
+          }
+          ditto -c -k --keepParent .build/Bamyanggang.app "$RUNNER_TEMP/bamyanggang.zip"
+          notarize "$RUNNER_TEMP/bamyanggang.zip" .build/Bamyanggang.app
+          make dmg
+          mv .build/bamyanggang.dmg "out/$NAME.dmg"
+          notarize "out/$NAME.dmg" "out/$NAME.dmg"
+          rm "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: out/*.dmg
+          if-no-files-found: error
+      - name: release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" out/*.dmg --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $pre

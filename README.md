@@ -65,6 +65,11 @@ make test
 `Bamyanggang.xcodeproj` is generated from `project.yml` (`make project`); the app links the
 `BamyanggangServer` / `BamyanggangCore` products from this package.
 
+Release: `make signed-app dmg` (`pip install dmgbuild`) puts the app, signed with the keychain's
+Developer ID Application (else ad hoc), in `.build/bamyanggang.dmg`. A `v*` tag does the same on CI
+(`.github/workflows/release.yml`), notarizes it and publishes the release; secrets `MACOS_CERT_P12`,
+`MACOS_CERT_PASSWORD`, `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER`, as inaba's.
+
 ## iPhone / CarPlay dashboard
 
 `Mobile/` is an iPhone app (`make mobile` builds it for the simulator) that shows the server's own
