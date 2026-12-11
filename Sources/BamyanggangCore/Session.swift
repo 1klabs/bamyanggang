@@ -40,8 +40,7 @@ public final class Session {
 
     guard outputs.allSatisfy(\.isFinite) else {
       // A poisoned feature queue would propagate forever; start over.
-      reset()
-      lastSeq = nil
+      reset()  // keeps lastSeq: the next frame runs at once, on an empty history
       return StepResult(outputs: [], historyFrames: 0, nonFinite: true)
     }
     state = next

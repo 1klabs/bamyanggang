@@ -242,7 +242,9 @@ public actor Engine {
     let id = params["sequence_id"]?.int ?? 0
     let deadline = DispatchTime.now().uptimeNanoseconds + Self.reorderWindowNs
     while DispatchTime.now().uptimeNanoseconds < deadline {
-      if let last = sessions[id]?.session.lastSeq, seq <= last + 1 { return }
+      // No session (evicted, or its first frame still on the way): nothing to wait for.
+      guard let last = sessions[id]?.session.lastSeq else { return }
+      if seq <= last + 1 { return }
       try? await Task.sleep(nanoseconds: 500_000)
     }
   }
