@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09F519D25F1E7E611054FB7 /* SettingsView.swift */; };
 		3025B1CF2342AE2A87D164E5 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9770EE06F65A928EB26236AB /* DashboardView.swift */; };
+		3774FFA06634D94969D9E4FB /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEDFBA702E2CCE63B7561B41 /* SessionView.swift */; };
 		38CE4788B43BAAA640BA04EC /* BamyanggangProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = B701F80D7CD65BD7E5E981F4 /* BamyanggangProtocol */; };
 		3AB502578302019F3F44559D /* SleepAssertion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12455831731F9DEFA845AFA0 /* SleepAssertion.swift */; };
 		3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABD4A698B8436411563C74F1 /* ServerController.swift */; };
@@ -24,6 +25,7 @@
 		A8BFB3B090412184B2C1A222 /* BamyanggangServer in Frameworks */ = {isa = PBXBuildFile; productRef = B4F0866A495B46904DB99817 /* BamyanggangServer */; };
 		AAEDD180FB5261667670F5B9 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */; };
 		ABD2085D1AB0CC3F115904FA /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 18E5567E18D42D64E2CA694E /* AppIcon.icon */; };
+		DE6FF07589FC464B0A006674 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4743A20B65DF72A0F1771F6D /* Updater.swift */; };
 		F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */; };
 /* End PBXBuildFile section */
 
@@ -33,6 +35,7 @@
 		257E899879262D20F1F95F6E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		31F1CDFB08FDF8510FDC477D /* BamyanggangMobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BamyanggangMobile.entitlements; sourceTree = "<group>"; };
 		43CF94F9FC9741FC733A6175 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
+		4743A20B65DF72A0F1771F6D /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
 		643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		791C571D913F62B6551BFB19 /* BamyanggangMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BamyanggangMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9770EE06F65A928EB26236AB /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
@@ -40,6 +43,7 @@
 		9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricsStore.swift; sourceTree = "<group>"; };
 		A97EEF715728978CBAADE8EE /* bamyanggang */ = {isa = PBXFileReference; lastKnownFileType = folder; name = bamyanggang; path = .; sourceTree = SOURCE_ROOT; };
 		ABD4A698B8436411563C74F1 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerController.swift; sourceTree = "<group>"; };
+		AEDFBA702E2CCE63B7561B41 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		BC51D077B4524C7EC474A6EC /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		C841F17CBF09F5953CFF9FEB /* BluetoothClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothClient.swift; sourceTree = "<group>"; };
 		D1F135F458BEC69A6325C57A /* BluetoothPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothPublisher.swift; sourceTree = "<group>"; };
@@ -82,6 +86,7 @@
 				ABD4A698B8436411563C74F1 /* ServerController.swift */,
 				F09F519D25F1E7E611054FB7 /* SettingsView.swift */,
 				12455831731F9DEFA845AFA0 /* SleepAssertion.swift */,
+				4743A20B65DF72A0F1771F6D /* Updater.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -97,6 +102,7 @@
 				D66BE5F0C304073A2957264C /* Info.plist */,
 				9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */,
 				E64A24CF34BC2CE6ABDD2BB5 /* NoCarPlay.entitlements */,
+				AEDFBA702E2CCE63B7561B41 /* SessionView.swift */,
 				BC51D077B4524C7EC474A6EC /* SettingsView.swift */,
 			);
 			path = Mobile;
@@ -190,7 +196,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					0140DAC76F266C4588C72DC8 = {
 						ProvisioningStyle = Automatic;
@@ -252,6 +258,7 @@
 				AAEDD180FB5261667670F5B9 /* CarPlaySceneDelegate.swift in Sources */,
 				3025B1CF2342AE2A87D164E5 /* DashboardView.swift in Sources */,
 				F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */,
+				3774FFA06634D94969D9E4FB /* SessionView.swift in Sources */,
 				A03B0525C0BBC53D70299BAA /* SettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -266,6 +273,7 @@
 				3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */,
 				2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */,
 				3AB502578302019F3F44559D /* SleepAssertion.swift in Sources */,
+				DE6FF07589FC464B0A006674 /* Updater.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -332,6 +340,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				BAMYANGGANG_VERSION = "";
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -344,7 +353,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang;
+				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 6.0;
@@ -365,8 +374,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang.mobile;
 				PRODUCT_NAME = BamyanggangMobile;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MOBILE_PROFILE)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -440,6 +450,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				BAMYANGGANG_VERSION = "";
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -452,7 +463,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang;
+				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
 				SWIFT_VERSION = 6.0;
@@ -473,8 +484,9 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alex4386.bamyanggang.mobile;
+				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang.mobile;
 				PRODUCT_NAME = BamyanggangMobile;
+				PROVISIONING_PROFILE_SPECIFIER = "$(MOBILE_PROFILE)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;

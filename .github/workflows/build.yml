@@ -1,0 +1,123 @@
+name: Build
+
+# Bamyanggang.app, signed with the Developer ID and notarized, in a disk image left as an artifact of the run
+# named like it: bamyanggang-app_<label>_darwin_arm64. Release and Nightly call this, and the app's updater
+# finds the image by that name (App/Updater.swift). Without the secrets (a fork) it is signed ad hoc and not notarized.
+#
+# Secrets, as ../inaba names them:
+#   MACOS_CERT_P12, MACOS_CERT_PASSWORD  Developer ID Application certificate and key, a .p12 in base64, and its password
+#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER  an App Store Connect API key (.p8 in base64): notarizes, and uploads to TestFlight
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "What the app says it is (BamyanggangVersion): the tag, or nightly-<date>-<commit>."
+        type: string
+        required: true
+      label:
+        description: The part of the disk image's name between bamyanggang-app_ and the platform.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Bamyanggang.app
+    # The icon is saved by Xcode 27's Icon Composer. MACOS_RUNNER (a repository variable) picks another runner.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.version }}
+      NAME: bamyanggang-app_${{ inputs.label }}_darwin_arm64
+      BUILD: ${{ github.run_number }}
+      P12: ${{ secrets.MACOS_CERT_P12 }}
+      P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: xcode
+        run: |
+          # The newest released Xcode 27 (not a beta or release candidate), and the Metal compiler MLX's shaders need.
+          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_27*.app' ! -name '*Candidate*' ! -name '*beta*' | sort -V | tail -1)
+          test -n "$xcode" || { echo "::error::no Xcode 27 on this runner"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          # The project from project.yml, as make does: the committed one can trail it.
+          brew install -q xcodegen
+          xcodegen generate
+      - name: certificate
+        run: |
+          if [ -z "$P12" ]; then echo "::warning::no MACOS_CERT_P12: signing ad hoc"; echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"; exit 0; fi
+          kc="$RUNNER_TEMP/sign.keychain-db" pass=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$kc"
+          # Never locked by itself while the job runs: a locked keychain asks for its password on a screen no one sees.
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc"
+          rm "$RUNNER_TEMP/cert.p12"
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          test -n "$id"
+          echo "SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: build
+        run: |
+          # A tag's numbers are the app's version (v1.2.3-rc.1 is 1.2.3); a nightly keeps the project's.
+          marketing=()
+          case $VERSION in v*) v=${VERSION#v}; marketing=(MARKETING_VERSION="${v%%-*}") ;; esac
+          # Notarization takes only a hardened, timestamped signature; ad hoc keeps the project's own settings.
+          sign=()
+          if [ "$SIGN_IDENTITY" != "-" ]; then sign=(ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp DEVELOPMENT_TEAM="$(sed 's/.*(\(.*\))$/\1/' <<< "$SIGN_IDENTITY")"); fi
+          xcodebuild build -project Bamyanggang.xcodeproj -scheme Bamyanggang -configuration Release -derivedDataPath .build/xcode \
+            -destination 'platform=macOS,arch=arm64' -skipMacroValidation -skipPackagePluginValidation -quiet \
+            CODE_SIGN_IDENTITY="$SIGN_IDENTITY" CURRENT_PROJECT_VERSION="$BUILD" BAMYANGGANG_VERSION="$VERSION" "${marketing[@]}" "${sign[@]}"
+          codesign --verify --deep --strict --verbose=2 .build/xcode/Build/Products/Release/Bamyanggang.app
+      - name: disk image
+        run: |
+          mkdir -p out
+          dmg="out/$NAME.dmg"
+          mkdir -p "$RUNNER_TEMP/dmg"
+          ditto .build/xcode/Build/Products/Release/Bamyanggang.app "$RUNNER_TEMP/dmg/Bamyanggang.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          # hdiutil now and then fails with "Resource busy" while something else holds the volume it made: tried again.
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname 밤양갱 -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO "$dmg" && break
+            [ $try = 5 ] && exit 1; sleep 10
+          done
+          if [ "$SIGN_IDENTITY" = "-" ] || [ -z "$NOTARY_KEY" ]; then
+            echo "::warning::no certificate or no notary key: the disk image is not notarized"; exit 0
+          fi
+          codesign --sign "$SIGN_IDENTITY" --timestamp "$dmg"
+          # Notarizing the image covers the app in it; the ticket is stapled to the image, so it opens offline too.
+          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          auth=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+          field() { python3 -c 'import json,sys; print(json.loads(sys.stdin.read().strip() or "{}").get(sys.argv[1], ""))' "$1" || true; }
+          id=$(xcrun notarytool submit "$dmg" "${auth[@]}" --output-format json | field id)
+          echo "submission: ${id:-none}"
+          # Polled for 20 minutes, as ../inaba does: notarytool's own --wait has given up at once there.
+          status=
+          for _ in $(seq 40); do
+            [ -n "$id" ] || break
+            status=$(xcrun notarytool info "$id" "${auth[@]}" --output-format json | field status)
+            echo "$(date +%T) ${status:-no answer}"
+            case $status in Accepted | Invalid | Rejected) break ;; esac
+            sleep 30
+          done
+          case $status in
+          Accepted) xcrun stapler staple "$dmg" && xcrun stapler validate "$dmg" ;;
+          Invalid | Rejected) xcrun notarytool log "$id" "${auth[@]}"; exit 1 ;;
+          # A team's first submissions can take Apple hours: it ships signed, and Gatekeeper finds the ticket online later.
+          *) echo "::warning::not notarized yet (${status:-no answer}): shipping it signed, not stapled" ;;
+          esac
+          rm "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: out/*.dmg
+          if-no-files-found: error

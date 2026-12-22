@@ -1,0 +1,139 @@
+name: Release
+
+# A v* tag becomes a GitHub release with Bamyanggang.app in a notarized disk image and its SHA256SUMS, which
+# the app's updater fetches (a tag with a dash is a pre-release), and the iPhone app on TestFlight. Without the
+# secrets (a fork) the app is signed ad hoc and not notarized, and TestFlight is skipped. The Mac app's secrets
+# are in build.yml; TestFlight's are:
+#   IOS_CERT_P12, IOS_CERT_PASSWORD  Apple Distribution certificate and key, a .p12 in base64, and its password
+#   IOS_PROFILE  App Store profile for me.alex4386.bamyanggang.mobile, base64. Renew it yearly.
+#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER  the App Store Connect API key, which uploads
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  # The App Store takes up to three numbers: v1.2.3-rc.1 is 1.2.3, build N. Each upload needs a higher build.
+  BUILD: ${{ github.run_number }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ github.ref_name }}
+      label: ${{ github.ref_name }}
+    secrets: inherit
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bamyanggang-app_*
+          merge-multiple: true
+          path: files
+      - name: release
+        run: |
+          cd files
+          test "$(ls | wc -l)" -eq 1
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" ./* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $pre
+
+  # The iPhone app to TestFlight: a pre-release to try, a release to submit for review from (by hand). Signed with an
+  # Apple Distribution certificate and App Store profile kept as secrets, so the App Store Connect key only uploads.
+  testflight:
+    name: iPhone app to TestFlight
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    # A signing step waiting on a prompt nobody answers would hold the runner for six hours.
+    timeout-minutes: 60
+    env:
+      P12: ${{ secrets.IOS_CERT_P12 }}
+      P12_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+      PROFILE: ${{ secrets.IOS_PROFILE }}
+      KEY: ${{ secrets.NOTARY_KEY }}
+      KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      ISSUER: ${{ secrets.NOTARY_ISSUER }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: xcode
+        run: |
+          # The newest released Xcode 27 (not a beta or release candidate), and the Metal compiler MLX's shaders need.
+          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_27*.app' ! -name '*Candidate*' ! -name '*beta*' | sort -V | tail -1)
+          test -n "$xcode" || { echo "::error::no Xcode 27 on this runner"; exit 1; }
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          xcodebuild -downloadComponent MetalToolchain
+          # The project from project.yml, as make does: the committed one can trail it.
+          brew install -q xcodegen
+          xcodegen generate
+      - name: archive and upload
+        run: |
+          if [ -z "$P12" ] || [ -z "$PROFILE" ] || [ -z "$KEY" ]; then
+            echo "::notice::no IOS_CERT_P12, IOS_PROFILE or App Store Connect key: not uploading to TestFlight"; exit 0
+          fi
+          version=${GITHUB_REF_NAME#v}
+          version=${version%%-*}
+          echo "BamyanggangMobile $version ($BUILD)"
+          kc="$RUNNER_TEMP/ios.keychain-db" pass=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/dist.p12"
+          security create-keychain -p "$pass" "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "$pass" "$kc"
+          security import "$RUNNER_TEMP/dist.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$kc" > /dev/null
+          security list-keychains -d user -s "$kc"
+          security default-keychain -d user -s "$kc"
+          rm "$RUNNER_TEMP/dist.p12"
+          # The profile where Xcode looks (its own folder since Xcode 16, and the older one); its UUID picks it.
+          echo "$PROFILE" | base64 --decode > "$RUNNER_TEMP/p.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/p.mobileprovision" > "$RUNNER_TEMP/p.plist"
+          uuid=$(plutil -extract UUID raw "$RUNNER_TEMP/p.plist")
+          team=$(plutil -extract TeamIdentifier.0 raw "$RUNNER_TEMP/p.plist")
+          for dir in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$RUNNER_TEMP/p.mobileprovision" "$dir/$uuid.mobileprovision"
+          done
+          # CarPlay only once Apple has granted it, which shows as the entitlement in the profile.
+          entitlements=()
+          if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.carplay-driving-task" "$RUNNER_TEMP/p.plist" > /dev/null 2>&1; then
+            echo "::notice::the profile has no CarPlay Driving Task entitlement: uploading without CarPlay"
+            entitlements=(CODE_SIGN_ENTITLEMENTS=Mobile/NoCarPlay.entitlements)
+          fi
+          xcodebuild archive -project Bamyanggang.xcodeproj -scheme BamyanggangMobile -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/mobile.xcarchive" -skipMacroValidation -skipPackagePluginValidation \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" DEVELOPMENT_TEAM="$team" MOBILE_PROFILE="$uuid" \
+            MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$BUILD" "${entitlements[@]}"
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$team</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict>
+              <key>me.alex4386.bamyanggang.mobile</key><string>$uuid</string>
+            </dict>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          key="$RUNNER_TEMP/asc.p8"
+          echo "$KEY" | base64 --decode > "$key"
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/mobile.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" -authenticationKeyPath "$key" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+          rm "$key"

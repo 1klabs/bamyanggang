@@ -1,6 +1,6 @@
 name: Bamyanggang
 options:
-  bundleIdPrefix: com.alex4386
+  bundleIdPrefix: me.alex4386
   deploymentTarget:
     macOS: "15.0"
     iOS: "18.0"
@@ -26,13 +26,18 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: 밤양갱
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSBluetoothAlwaysUsageDescription: Lets the iPhone app show this server's metrics over Bluetooth.
         LSUIElement: true
+        # The tag or nightly-<date>-<commit> it was built as (build.yml), which the updater compares; empty built by hand.
+        BamyanggangVersion: $(BAMYANGGANG_VERSION)
         LSApplicationCategoryType: public.app-category.developer-tools
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.alex4386.bamyanggang
+        PRODUCT_BUNDLE_IDENTIFIER: me.alex4386.bamyanggang
         PRODUCT_NAME: Bamyanggang
+        BAMYANGGANG_VERSION: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
@@ -56,7 +61,11 @@ targets:
       path: Mobile/Info.plist
       properties:
         CFBundleDisplayName: 밤양갱
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # plain HTTP and Bluetooth only: TestFlight then skips the export compliance question each build
+        ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # the server is a Mac on the LAN / Tailscale, over plain HTTP
         NSAppTransportSecurity:
@@ -76,7 +85,7 @@ targets:
         com.apple.developer.carplay-driving-task: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.alex4386.bamyanggang.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: me.alex4386.bamyanggang.mobile
         PRODUCT_NAME: BamyanggangMobile
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         MARKETING_VERSION: 0.1.0
@@ -84,3 +93,5 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+        # Release CI's App Store profile; on the command line it would reach the package targets too, which take none.
+        PROVISIONING_PROFILE_SPECIFIER: $(MOBILE_PROFILE)

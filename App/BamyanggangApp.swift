@@ -3,10 +3,11 @@ import SwiftUI
 @main
 struct BamyanggangApp: App {
   @State private var server = ServerController()
+  @State private var updater = Updater()
 
   var body: some Scene {
     MenuBarExtra {
-      MenuContent(server: server)
+      MenuContent(server: server, updater: updater)
     } label: {
       Image(nsImage: menuBarImage(server.menuBarSymbol))
     }
@@ -19,7 +20,7 @@ struct BamyanggangApp: App {
     .defaultLaunchBehavior(.presented)
 
     Settings {
-      SettingsView(server: server)
+      SettingsView(server: server, updater: updater)
     }
   }
 }
@@ -34,6 +35,7 @@ private func menuBarImage(_ symbol: String) -> NSImage {
 
 private struct MenuContent: View {
   let server: ServerController
+  let updater: Updater
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
 
@@ -58,6 +60,13 @@ private struct MenuContent: View {
       }
     }
     .keyboardShortcut(",")
+    // Not on a build of your own (make install), which every release would look newer than.
+    if updater.available, !updater.version.isEmpty, let found = updater.found {
+      Divider()
+      // Choosing it is the consent: it says the app restarts, which stops the server for a moment.
+      Button("Update to \(found.version) and Restart") { Task { await updater.install() } }
+        .disabled(updater.busy)
+    }
     Divider()
     Button("Quit Bamyanggang") { NSApp.terminate(nil) }.keyboardShortcut("q")
   }

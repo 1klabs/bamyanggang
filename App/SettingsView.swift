@@ -5,11 +5,12 @@ import BamyanggangServer
 /// Standard macOS settings window: toolbar tabs, each pane a grouped form like System Settings.
 struct SettingsView: View {
   @Bindable var server: ServerController
+  let updater: Updater
 
   var body: some View {
     TabView {
       Tab("General", systemImage: "gearshape") {
-        GeneralPane(server: server).frame(height: 250)
+        GeneralPane(server: server, updater: updater).frame(height: 440)
       }
       Tab("Server", systemImage: "server.rack") {
         ServerPane(server: server).frame(height: 230)
@@ -29,6 +30,7 @@ struct SettingsView: View {
 
 private struct GeneralPane: View {
   @Bindable var server: ServerController
+  let updater: Updater
   @State private var openAtLogin = SMAppService.mainApp.status == .enabled
   @State private var loginError: String?
 
@@ -55,8 +57,67 @@ private struct GeneralPane: View {
       } footer: {
         Text("Closing the lid still sleeps a Mac on battery. Keep it open, or run it on power with an external display.")
       }
+
+      UpdatesSection(updater: updater)
     }
     .formStyle(.grouped)
+  }
+}
+
+/// Checks for a newer build and installs it, as ../inaba's Updates section does.
+private struct UpdatesSection: View {
+  @Bindable var updater: Updater
+  @State private var askGh = false
+  @State private var confirming = false
+
+  var body: some View {
+    Section {
+      LabeledContent("Version") {
+        Text(verbatim: updater.version.isEmpty ? "Built by hand" : updater.version).textSelection(.enabled)
+      }
+      Picker("Channel", selection: $updater.channel) {
+        ForEach(Updater.Channel.allCases) { Text($0.name).tag($0) }
+      }
+      .disabled(updater.busy)
+      Picker(selection: $updater.checkEvery) {
+        Text("Never").tag(0)
+        Text("Every Hour").tag(1)
+        Text("Every 6 Hours").tag(6)
+        Text("Every Day").tag(24)
+        Text("Every Week").tag(168)
+      } label: {
+        Text("Check Automatically")
+        Text("Asks GitHub for a newer build of the channel this often, which lets GitHub see this Mac's IP address. Nightly builds are not checked.")
+      }
+    } header: {
+      Text("Updates")
+    } footer: {
+      HStack(alignment: .firstTextBaseline) {
+        Text(updater.busy ? "Working…" : updater.said).textSelection(.enabled)
+        Spacer()
+        if updater.available, let found = updater.found {
+          Button("Update to \(found.version)…") { confirming = true }.buttonStyle(.borderedProminent)
+        } else {
+          Button(updater.channel == .nightly ? "Check for Updates…" : "Check for Updates") {
+            if updater.channel == .nightly { askGh = true } else { Task { await updater.check() } }
+          }
+        }
+      }
+      .disabled(updater.busy)
+    }
+    // Lending the user's own GitHub sign-in is asked each time, as inaba asks it.
+    .confirmationDialog("Fetch nightly builds with gh?", isPresented: $askGh) {
+      Button("Use gh") { Task { await updater.check() } }
+      Button("Not now", role: .cancel) {}
+    } message: {
+      Text("Nightly builds are GitHub Actions artifacts: Bamyanggang fetches them with the gh CLI, as the GitHub account signed in to it.")
+    }
+    .confirmationDialog("Update Bamyanggang?", isPresented: $confirming) {
+      Button("Update and Restart") { Task { await updater.install() } }
+      Button("Not now", role: .cancel) {}
+    } message: {
+      Text("It installs \(updater.found?.version ?? "the newest build") and opens it again. The server stops meanwhile and starts again if it is set to start when Bamyanggang opens.")
+    }
   }
 }
 

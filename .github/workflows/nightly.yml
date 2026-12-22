@@ -1,0 +1,34 @@
+name: Nightly
+
+# Builds main on every push, as an Actions artifact (bamyanggang-app_nightly_darwin_arm64): nothing is released.
+# The app's nightly channel fetches the newest with gh. A newer push cancels the build still running for an older one.
+# No manual run: it would run, with the signing secrets, on any branch picked.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      # The commit at the end is what the app's updater tells nightly builds apart by.
+      - id: plan
+        run: echo "version=nightly-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      label: nightly
+    secrets: inherit
