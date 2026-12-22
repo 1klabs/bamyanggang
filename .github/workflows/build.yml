@@ -71,9 +71,10 @@ jobs:
           # A tag's numbers are the app's version (v1.2.3-rc.1 is 1.2.3); a nightly keeps the project's.
           marketing=()
           case $VERSION in v*) v=${VERSION#v}; marketing=(MARKETING_VERSION="${v%%-*}") ;; esac
-          # Notarization takes only a hardened, timestamped signature; ad hoc keeps the project's own settings.
+          # Notarization takes only a hardened, timestamped signature without the debugging entitlement (get-task-allow,
+          # which a plain build adds); ad hoc keeps the project's own settings.
           sign=()
-          if [ "$SIGN_IDENTITY" != "-" ]; then sign=(ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp DEVELOPMENT_TEAM="$(sed 's/.*(\(.*\))$/\1/' <<< "$SIGN_IDENTITY")"); fi
+          if [ "$SIGN_IDENTITY" != "-" ]; then sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO ENABLE_HARDENED_RUNTIME=YES OTHER_CODE_SIGN_FLAGS=--timestamp DEVELOPMENT_TEAM="$(sed 's/.*(\(.*\))$/\1/' <<< "$SIGN_IDENTITY")"); fi
           xcodebuild build -project Bamyanggang.xcodeproj -scheme Bamyanggang -configuration Release -derivedDataPath .build/xcode \
             -destination 'platform=macOS,arch=arm64' -skipMacroValidation -skipPackagePluginValidation -quiet \
             CODE_SIGN_IDENTITY="$SIGN_IDENTITY" CURRENT_PROJECT_VERSION="$BUILD" BAMYANGGANG_VERSION="$VERSION" "${marketing[@]}" "${sign[@]}"
