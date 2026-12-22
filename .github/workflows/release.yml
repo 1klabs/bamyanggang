@@ -57,7 +57,7 @@ jobs:
   # Apple Distribution certificate and App Store profile kept as secrets, so the App Store Connect key only uploads.
   testflight:
     name: iPhone app to TestFlight
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
     # A signing step waiting on a prompt nobody answers would hold the runner for six hours.
     timeout-minutes: 60
     env:

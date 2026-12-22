@@ -25,8 +25,9 @@ permissions:
 jobs:
   mac:
     name: Bamyanggang.app
-    # The icon is saved by Xcode 27's Icon Composer. MACOS_RUNNER (a repository variable) picks another runner.
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-26' }}
+    # The icon is saved by Xcode 27's Icon Composer: GitHub's xcode-27 image has it (macos-26 has only Xcode 26).
+    # MACOS_RUNNER (a repository variable) picks another runner.
+    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 90
     env:
       VERSION: ${{ inputs.version }}
