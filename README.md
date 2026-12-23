@@ -2,7 +2,7 @@
   <img src="docs/banner.expanded.svg" alt="bamyanggang(밤양갱): runs openpilot's big driving model on a Mac on the same network" width="1280" />
 </p>
 
-밤양갱: chestnut(밤) without the Chestnut. Runs openpilot's big driving model on a Mac on the same network
+Bamyanggang (밤양갱): chestnut(밤) without the Chestnut. Runs openpilot's big driving model on a Mac on the same network
 ("GPU on LAN"), so you don't need a Chestnut eGPU.
 
 ## How it works
@@ -39,7 +39,8 @@ Checked against tinygrad, i.e. what openpilot runs: outputs within ~0.15% mean a
 
 In the app, Settings → Model downloads and converts the models comma published and switches between them (when
 the comma isn't driving). The list is `CatalogModel.all` in `App/ModelStore.swift`; add a model there once it
-passes the reference test. By hand, or for the CLI:
+passes the reference test. Advanced Options → Quantization stores a model's matmul weights in 8 bits in a folder of its
+own (`impala-1.2-int8`): about half the size and ~3% faster on an M4, but outputs move by ~1%. By hand, or for the CLI:
 
 ```sh
 # comma publishes the big models' ONNX at huggingface.co/commaai/openpilot_driving_models, one folder per checkpoint
@@ -53,7 +54,7 @@ DEV=METAL PYTHONPATH=<openpilot>/tinygrad_repo python tools/make_reference.py Mo
 TEST_RUNNER_BAMYANGGANG_MODEL_DIR=$PWD/Models/fairy_tale make test
 ```
 
-Point the app at `Models/fairy_tale` (Settings → Model → Use Another Folder…) or `make serve ARGS="--model Models/fairy_tale"`.
+Point the app at `Models/fairy_tale` (Settings → Model → + → Use Existing Folder…) or `make serve ARGS="--model Models/fairy_tale"`.
 
 ## Build & run
 

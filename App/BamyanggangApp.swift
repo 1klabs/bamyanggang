@@ -2,9 +2,15 @@ import SwiftUI
 
 @main
 struct BamyanggangApp: App {
-  @State private var server = ServerController()
+  @State private var server: ServerController
   @State private var updater = Updater()
-  @State private var models = ModelStore()
+  @State private var models: ModelStore
+
+  init() {
+    let models = ModelStore()
+    _models = State(initialValue: models)
+    _server = State(initialValue: ServerController(models: models))
+  }
 
   var body: some Scene {
     MenuBarExtra {

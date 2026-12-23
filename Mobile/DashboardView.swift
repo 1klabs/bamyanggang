@@ -23,7 +23,7 @@ struct DashboardView: View {
           .padding([.horizontal, .bottom])
         }
       }
-      .navigationTitle("밤양갱")
+      .navigationTitle("Bamyanggang")
       .navigationBarTitleDisplayMode(.inline)
     }
   }

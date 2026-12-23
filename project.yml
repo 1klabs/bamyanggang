@@ -25,7 +25,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: 밤양갱
+        CFBundleDisplayName: Bamyanggang
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSBluetoothAlwaysUsageDescription: Lets the iPhone app show this server's metrics over Bluetooth.
@@ -39,7 +39,7 @@ targets:
         PRODUCT_NAME: Bamyanggang
         BAMYANGGANG_VERSION: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: 0.1.1
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "6.0"
         CODE_SIGN_IDENTITY: "-"
@@ -60,7 +60,7 @@ targets:
     info:
       path: Mobile/Info.plist
       properties:
-        CFBundleDisplayName: 밤양갱
+        CFBundleDisplayName: Bamyanggang
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -88,7 +88,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: me.alex4386.bamyanggang.mobile
         PRODUCT_NAME: BamyanggangMobile
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: 0.1.0
+        MARKETING_VERSION: 0.1.1
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1"

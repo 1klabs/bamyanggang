@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -40,7 +41,31 @@ struct CatalogModel: Identifiable, Sendable {
   ]
 }
 
-/// The converted models on this Mac, and downloading more.
+/// A model set up on this Mac: a converted model's folder.
+struct ModelProfile: Identifiable, Codable, Hashable, Sendable {
+  var id = UUID()
+  var name: String
+  var path: String
+  var checkpoint: String
+  var quantization = Quantization.none
+  /// The CatalogModel it was installed from; nil for a folder of the user's own, which is never deleted.
+  var catalogID: String?
+
+  var isReady: Bool { ModelStore.isModel(path) }
+}
+
+extension Quantization {
+  var tag: String { self == .none ? "fp16" : rawValue }
+
+  var label: String {
+    switch self {
+    case .none: "None (fp16)"
+    case .int8: "8-bit (int8)"
+    }
+  }
+}
+
+/// The model profiles, and installing more.
 @MainActor
 @Observable
 final class ModelStore {
@@ -50,73 +75,146 @@ final class ModelStore {
   }
 
   nonisolated static let directory = URL.applicationSupportDirectory.appending(path: "Bamyanggang/models")
-  static func path(_ model: CatalogModel) -> String { directory.appending(path: model.id).path }
 
-  private(set) var installed: Set<String> = []
-  private(set) var work: [String: Work] = [:]
-  private(set) var failures: [String: String] = [:]
-  private var tasks: [String: Task<Void, Never>] = [:]
+  private(set) var profiles: [ModelProfile] = []
+  private(set) var work: [ModelProfile.ID: Work] = [:]
+  private(set) var failures: [ModelProfile.ID: String] = [:]
+  private var tasks: [ModelProfile.ID: Task<Void, Never>] = [:]
 
-  init() { refresh() }
+  init() {
+    if let data = UserDefaults.standard.data(forKey: "modelProfiles"),
+       let saved = try? JSONDecoder().decode([ModelProfile].self, from: data) { profiles = saved }
+  }
 
-  func refresh() {
-    installed = Set(CatalogModel.all.map(\.id).filter { Self.isModel(Self.directory.appending(path: $0).path) })
+  /// Unfinished installs are not saved: there is nothing to run, or to resume.
+  private func save() {
+    let done = profiles.filter { work[$0.id] == nil && failures[$0.id] == nil }
+    UserDefaults.standard.set(try? JSONEncoder().encode(done), forKey: "modelProfiles")
   }
 
   nonisolated static func isModel(_ path: String) -> Bool {
     ["graph.json", "weights.safetensors"].allSatisfy { FileManager.default.fileExists(atPath: "\(path)/\($0)") }
   }
 
-  /// The name a model folder gives itself, else the folder's.
-  static func name(of path: String) -> String {
-    let url = URL(fileURLWithPath: path)
-    return (try? GraphSpec.load(from: url))?.metadata.modelName ?? url.lastPathComponent
+  func has(path: String) -> Bool { profiles.contains { $0.path == path } }
+
+  /// Each way of holding a model's weights has a folder of its own: impala-1.2, impala-1.2-int8.
+  static func folder(_ model: CatalogModel, _ quantization: Quantization, in parent: URL) -> URL {
+    parent.appending(path: quantization == .none ? model.id : "\(model.id)-\(quantization.rawValue)")
   }
 
-  func download(_ model: CatalogModel, then done: @escaping @MainActor () -> Void) {
-    guard work[model.id] == nil else { return }
-    work[model.id] = .downloading(0)
-    failures[model.id] = nil
-    tasks[model.id] = Task {
+  /// Adds a model folder that is already converted.
+  @discardableResult
+  func add(folder path: String) throws -> ModelProfile {
+    guard Self.isModel(path) else { throw ModelError("That folder is not a converted model: it needs graph.json and weights.safetensors.") }
+    if let known = profiles.first(where: { $0.path == path }) { return known }
+    let url = URL(fileURLWithPath: path)
+    let metadata = try GraphSpec.load(from: url).metadata
+    let profile = ModelProfile(name: metadata.modelName ?? url.lastPathComponent, path: path,
+                               checkpoint: metadata.modelCheckpoint, quantization: try Quantization.of(url))
+    profiles.append(profile)
+    save()
+    return profile
+  }
+
+  /// Installs a model into a folder of its own in `parent`, or uses the one already there.
+  func install(_ model: CatalogModel, in parent: URL, quantization: Quantization,
+               then done: @escaping @MainActor (ModelProfile) -> Void) -> ModelProfile {
+    let profile = ModelProfile(name: model.name, path: Self.folder(model, quantization, in: parent).path, checkpoint: model.checkpoint,
+                               quantization: quantization, catalogID: model.id)
+    profiles.append(profile)
+    run(profile, model, then: done)
+    return profile
+  }
+
+  func retry(_ profile: ModelProfile, then done: @escaping @MainActor (ModelProfile) -> Void) {
+    guard let model = CatalogModel.all.first(where: { $0.id == profile.catalogID }) else { return }
+    run(profile, model, then: done)
+  }
+
+  private func run(_ profile: ModelProfile, _ model: CatalogModel, then done: @escaping @MainActor (ModelProfile) -> Void) {
+    guard work[profile.id] == nil else { return }
+    let id = profile.id, place = URL(fileURLWithPath: profile.path)
+    work[id] = .downloading(0)
+    failures[id] = nil
+    tasks[id] = Task {
       do {
-        let progress = DownloadProgress { fraction in
-          Task { @MainActor in if case .downloading = self.work[model.id] { self.work[model.id] = .downloading(fraction) } }
+        if FileManager.default.fileExists(atPath: place.path) {
+          guard Self.holds(place, model, profile.quantization) else {
+            throw ModelError("\(place.path) already exists and is not this model. Choose another location.")
+          }
+        } else if profile.quantization != .none, case let original = Self.folder(model, .none, in: place.deletingLastPathComponent()),
+                  Self.holds(original, model, .none) {
+          work[id] = .converting
+          try await Task.detached { try Self.install(at: place) { try Quantization.quantize(original, to: $0) } }.value
+        } else {
+          let progress = DownloadProgress { fraction in
+            Task { @MainActor in if case .downloading = self.work[id] { self.work[id] = .downloading(fraction) } }
+          }
+          let (file, response) = try await URLSession.shared.download(from: model.url, delegate: progress)
+          defer { try? FileManager.default.removeItem(at: file) }
+          let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+          guard code == 200 else { throw ModelError("Hugging Face answered \(code).") }
+          work[id] = .converting
+          try await Task.detached { try Self.convert(model, profile.quantization, from: file, to: place) }.value
         }
-        let (file, response) = try await URLSession.shared.download(from: model.url, delegate: progress)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200 else { throw ModelError("Hugging Face answered \(code).") }
-        work[model.id] = .converting
-        try await Task.detached { try Self.install(model, from: file) }.value
-        refresh()
-        done()
+        work[id] = nil
+        save()
+        done(profile)
       } catch where Task.isCancelled || (error as? URLError)?.code == .cancelled {
-        // stopped by the user
+        work[id] = nil
+        profiles.removeAll { $0.id == id }
       } catch {
-        failures[model.id] = error.localizedDescription
+        work[id] = nil
+        failures[id] = error.localizedDescription
       }
-      work[model.id] = nil
-      tasks[model.id] = nil
+      tasks[id] = nil
     }
   }
 
-  func cancel(_ model: CatalogModel) { tasks[model.id]?.cancel() }
+  func cancel(_ profile: ModelProfile) { tasks[profile.id]?.cancel() }
 
-  func delete(_ model: CatalogModel) {
-    do { try FileManager.default.removeItem(atPath: Self.path(model)) } catch { failures[model.id] = error.localizedDescription }
-    refresh()
+  /// Removing the profile deletes its files too: they were installed here.
+  func deletesFiles(_ profile: ModelProfile) -> Bool {
+    profile.catalogID != nil && failures[profile.id] == nil && profile.isReady
   }
 
-  /// Checks the download and converts it beside its place, so a model folder is always a whole model.
-  nonisolated private static func install(_ model: CatalogModel, from file: URL) throws {
+  func remove(_ profile: ModelProfile) {
+    do {
+      if deletesFiles(profile) { try FileManager.default.removeItem(atPath: profile.path) }
+      failures[profile.id] = nil
+      profiles.removeAll { $0.id == profile.id }
+      save()
+    } catch {
+      NSAlert(error: error).runModal()
+    }
+  }
+
+  nonisolated private static func holds(_ folder: URL, _ model: CatalogModel, _ quantization: Quantization) -> Bool {
+    isModel(folder.path) && (try? GraphSpec.load(from: folder))?.metadata.modelCheckpoint.hasSuffix(model.checkpoint) == true
+      && (try? Quantization.of(folder)) == quantization
+  }
+
+  nonisolated private static func convert(_ model: CatalogModel, _ quantization: Quantization, from file: URL, to place: URL) throws {
     guard try sha256(file) == model.sha256 else { throw ModelError("The download is not the expected file; nothing was installed.") }
+    try install(at: place) { folder in
+      guard quantization != .none else { return try ONNXConverter.convert(file, to: folder, name: model.name) }
+      let original = folder.appending(path: "original")
+      try FileManager.default.createDirectory(at: original, withIntermediateDirectories: true)
+      try ONNXConverter.convert(file, to: original, name: model.name)
+      try Quantization.quantize(original, to: folder)
+      try FileManager.default.removeItem(at: original)
+    }
+  }
+
+  /// Makes a model folder beside its place, so what is there is always a whole model.
+  nonisolated private static func install(at place: URL, _ make: (URL) throws -> Void) throws {
     let fm = FileManager.default
-    let partial = directory.appending(path: "\(model.id).partial"), place = directory.appending(path: model.id)
+    let partial = place.appendingPathExtension("partial")
     try? fm.removeItem(at: partial)
     try fm.createDirectory(at: partial, withIntermediateDirectories: true)
     do {
-      try ONNXConverter.convert(file, to: partial, name: model.name)
-      try? fm.removeItem(at: place)
+      try make(partial)
       try fm.moveItem(at: partial, to: place)
     } catch {
       try? fm.removeItem(at: partial)

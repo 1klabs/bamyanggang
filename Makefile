@@ -27,7 +27,7 @@ dmg:
 	sed '1s/width="600" height="400"/width="1200" height="800"/' packaging/dmg-background.svg > .build/dmg/background@2x.svg
 	sips -s format png .build/dmg/background@2x.svg --out .build/dmg/background@2x.png >/dev/null
 	tiffutil -cathidpicheck .build/dmg/background.png .build/dmg/background@2x.png -out .build/dmg/background.tiff
-	dmgbuild -s packaging/dmg.py -D app=$(APP) -D background=.build/dmg/background.tiff 밤양갱 $(DMG)
+	dmgbuild -s packaging/dmg.py -D app=$(APP) -D background=.build/dmg/background.tiff Bamyanggang $(DMG)
 
 # /Applications/Bamyanggang.app, restarted from there
 install: app

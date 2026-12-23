@@ -43,7 +43,7 @@ final class CarPlayDashboard {
     for item in items {
       item.handler = { _, completion in completion() }  // nothing to open; just metrics
     }
-    template = CPListTemplate(title: "밤양갱", sections: [
+    template = CPListTemplate(title: "Bamyanggang", sections: [
       CPListSection(items: [state]),
       CPListSection(items: [latency, rate, bandwidth, temperature], header: String(localized: "Metrics"), sectionIndexTitle: nil),
       CPListSection(items: [session], header: String(localized: "Session"), sectionIndexTitle: nil),

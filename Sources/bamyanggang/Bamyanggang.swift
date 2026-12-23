@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Bench.self, Profile.self, Soak.self],
+    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -33,6 +33,19 @@ struct Serve: AsyncParsableCommand {
     try await Server.run(engine: engine, host: host, port: port, logger: logger) {
       log.info("listening on \(host):\(port)")
     }
+  }
+}
+
+struct Quantize: ParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Write an 8-bit copy of a model directory.")
+
+  @Argument(help: "Model directory from tools/onnx2mlx.py.") var model: String
+  @Argument(help: "Directory to create.") var output: String
+
+  func run() throws {
+    let target = URL(fileURLWithPath: output)
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+    try Quantization.quantize(URL(fileURLWithPath: model), to: target)
   }
 }
 

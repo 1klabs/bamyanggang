@@ -24,8 +24,10 @@ public final class GraphExecutor {
   private var constInts: [String: [Int]] = [:]
   /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
   private var folded: Set<String> = []
-  /// 2D MatMul weights stored transposed (see `transposeMatMulWeights`).
+  /// 2D MatMul weights stored transposed (see `prepareMatMulWeights`).
   private var transposed: Set<String> = []
+  /// 2D MatMul weights stored in 8 bits (see `Quantization`).
+  private var int8: [String: Int8Weight] = [:]
   /// Final MatMul of each written-out attention -> its fused form.
   private var attention: [String: Attention] = [:]
 
@@ -35,10 +37,11 @@ public final class GraphExecutor {
     for (name, w) in weights where (w.dtype == .int64 || w.dtype == .int32) && w.size <= 64 {
       constInts[name] = w.asType(.int64).asArray(Int64.self).map(Int.init)
     }
+    int8 = Int8Weight.take(from: &weights)
     try validateOps()
     prepareConvWeights()
     try foldConstants()
-    transposeMatMulWeights()
+    prepareMatMulWeights()
     attention = findAttention()
   }
 
@@ -85,7 +88,7 @@ public final class GraphExecutor {
 
   /// MLX's SIMD matmul kernels run ~5% faster (M4) on `a @ w.T` than on `a @ w`. Not done on NAX GPUs,
   /// whose kernels are different and are tuned for in `matmulNAX`.
-  private func transposeMatMulWeights() {
+  private func prepareMatMulWeights() {
     guard !Self.hasNAX else { return }
     let others = Set(spec.nodes.flatMap { $0.op == "MatMul" ? Array($0.inputs.prefix(1)) : $0.inputs })
       .union(spec.outputs.map(\.name))
@@ -238,6 +241,7 @@ public final class GraphExecutor {
         let mask = a.mask.flatMap { env[$0] }.map { MLXFast.ScaledDotProductAttentionMaskMode.array($0) }
         return [MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: a.scale, mask: mask ?? .none)]
       }
+      if let w = int8[n.inputs[1]] { return [w.multiply(try input(0))] }
       if transposed.contains(n.inputs[1]) { return [Self.matmulTransposed(try input(0), try input(1))] }
       return [Self.matmulNAX(try input(0), try input(1))]
 

@@ -63,3 +63,33 @@ private func stats(_ a: MLXArray, _ b: MLXArray) -> (maxAbs: Float, meanAbs: Flo
   ms.sort()
   print(String(format: "STEP compiled=\(compiled) latency ms p50=%.2f p90=%.2f max=%.2f", ms[ms.count / 2], ms[ms.count * 9 / 10], ms.last!))
 }
+
+/// How far 8-bit weights move the outputs.
+@Test(.enabled(if: hasReference)) func int8MatchesReference() throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  #expect(try Quantization.of(modelDir) == .none)
+  try Quantization.quantize(modelDir, to: dir)
+  #expect(try Quantization.of(dir) == .int8)
+  let ref = try loadArrays(url: modelDir.appending(path: "reference.safetensors"))
+  let model = try DrivingModel(directory: dir)
+  var state = model.initialState()
+  for step in 0..<Set(ref.keys.compactMap { Int($0.split(separator: ".")[0]) }).count {
+    let frame = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, ref["\(step).in.\($0.name)"]!) })
+    let (out, _) = model.step(frame, state: state)
+    let want = ref["\(step).out.outputs"]!.reshaped([-1])
+    let error = { (r: Range<Int>) in
+      let s = stats(out[r], want[r])
+      return String(format: "%.2f%%", 100 * s.meanAbs / max(s.refScale, 1e-6))
+    }
+    let slices = ["plan", "lane_lines", "lead", "desired_curvature", "action"].compactMap { name -> String? in
+      guard let b = model.metadata.outputSlices[name], let lo = b[0], let hi = b[1] else { return nil }
+      return "\(name) \(error(lo..<hi))"
+    }
+    print("INT8 step \(step): all \(error(0..<out.size))", slices.joined(separator: ", "))
+    let s = stats(out, want)
+    #expect(s.meanAbs < 0.02 * s.refScale, "step \(step) outputs drift")
+    state = model.states.map { ref["\(step).out.next_\($0.name)"]! }
+  }
+}

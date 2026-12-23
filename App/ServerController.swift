@@ -40,8 +40,9 @@ final class ServerController {
   var autoStart: Bool {
     didSet { UserDefaults.standard.set(autoStart, forKey: "autoStart") }
   }
-  var modelPath: String {
-    didSet { UserDefaults.standard.set(modelPath, forKey: "modelPath") }
+  /// The profile the server runs.
+  private(set) var profile: ModelProfile? {
+    didSet { UserDefaults.standard.set(profile?.id.uuidString, forKey: "modelProfile") }
   }
   var preventSleep: Bool {
     didSet {
@@ -56,14 +57,20 @@ final class ServerController {
   private let sleepAssertion = SleepAssertion(reason: "bamyanggang is serving the driving model")
   private let bluetooth = BluetoothPublisher()
 
-  init() {
+  init(models: ModelStore) {
     let defaults = UserDefaults.standard
-    defaults.register(defaults: ["port": 8000, "autoStart": true, "preventSleep": true,
-                                 "modelPath": Self.defaultModelPath])
+    defaults.register(defaults: ["port": 8000, "autoStart": true, "preventSleep": true])
     port = defaults.integer(forKey: "port")
-    modelPath = defaults.string(forKey: "modelPath") ?? Self.defaultModelPath
+    let saved = defaults.string(forKey: "modelProfile")
+    profile = models.profiles.first { $0.id.uuidString == saved }
     autoStart = defaults.bool(forKey: "autoStart")
     preventSleep = defaults.bool(forKey: "preventSleep")
+    // before profiles (v0.1.0) there was one folder: the setting, or a default place
+    if profile == nil, let old = try? models.add(folder: defaults.string(forKey: "modelPath") ?? Self.oldModelPath) {
+      defaults.removeObject(forKey: "modelPath")
+      profile = old
+      defaults.set(old.id.uuidString, forKey: "modelProfile")  // didSet doesn't run in init
+    }
     refreshAddresses()
     bluetooth.start()
     startPolling()
@@ -104,14 +111,14 @@ final class ServerController {
     isRunning ? stop() : start()
   }
 
-  static let defaultModelPath = URL.applicationSupportDirectory.appending(path: "Bamyanggang/big_driving").path
+  private static let oldModelPath = URL.applicationSupportDirectory.appending(path: "Bamyanggang/big_driving").path
 
   /// Serves another model, restarting the server if it is up; if that fails, it goes back to the current one.
-  func use(model path: String) {
-    guard path != modelPath, !isDriving else { return }
-    let current = modelPath, wasUp = isRunning
+  func use(_ next: ModelProfile) {
+    guard next != profile, !isDriving else { return }
+    let current = profile, wasUp = isRunning
     switchFailure = nil
-    modelPath = path
+    profile = next
     if wasUp {
       stop()
       start(fallback: current)
@@ -120,10 +127,16 @@ final class ServerController {
     }
   }
 
-  func start(fallback: String? = nil) {
+  /// For a profile that is being removed.
+  func forget(_ removed: ModelProfile) {
+    guard removed == profile, !isRunning else { return }
+    profile = nil
+  }
+
+  func start(fallback: ModelProfile? = nil) {
     guard !isRunning else { return }
-    guard ModelStore.isModel(modelPath) else {
-      state = .failed("no model, download one in Settings › Model")
+    guard let profile, profile.isReady else {
+      state = .failed(profile == nil ? "no model, add one in Settings › Model" : "the model's folder is gone, add it again in Settings › Model")
       return
     }
     state = .starting
@@ -132,7 +145,7 @@ final class ServerController {
     // a server that was stopped keeps its port and its model's memory until its task ends
     let previous = serverTask
     let port = port
-    let modelDirectory = URL(fileURLWithPath: modelPath)
+    let modelDirectory = URL(fileURLWithPath: profile.path)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
     serverTask = Task.detached { [weak self] in
@@ -155,8 +168,8 @@ final class ServerController {
         await update {
           $0.state = .failed("\(error)")
           if let fallback {
-            $0.switchFailure = "\(ModelStore.name(of: $0.modelPath)) did not start, so the model before it is back: \(error)"
-            $0.modelPath = fallback
+            $0.switchFailure = "\(profile.name) did not start, so the model before it is back: \(error)"
+            $0.profile = fallback
             $0.start()
           }
         }

@@ -11,19 +11,18 @@ struct SettingsView: View {
   var body: some View {
     TabView {
       Tab("General", systemImage: "gearshape") {
-        GeneralPane(server: server, updater: updater).frame(height: 440)
+        GeneralPane(server: server, updater: updater).frame(width: 520, height: 440)
       }
       Tab("Server", systemImage: "server.rack") {
-        ServerPane(server: server).frame(height: 230)
+        ServerPane(server: server).frame(width: 520, height: 230)
       }
       Tab("Model", systemImage: "cpu") {
-        ModelPane(server: server, models: models).frame(height: 620)
+        ModelPane(server: server, models: models).frame(width: 680, height: 500)
       }
       Tab("Network", systemImage: "network") {
-        NetworkPane(server: server).frame(height: 300)
+        NetworkPane(server: server).frame(width: 520, height: 300)
       }
     }
-    .frame(width: 520)
   }
 }
 
@@ -147,160 +146,6 @@ private struct ServerPane: View {
       }
     }
     .formStyle(.grouped)
-  }
-}
-
-// MARK: - Model
-
-private struct ModelPane: View {
-  let server: ServerController
-  let models: ModelStore
-  /// A folder of the user's own, which stays in the list after switching away from it.
-  @AppStorage("otherModelPath") private var otherPath = ""
-  @State private var deleting: CatalogModel?
-
-  var body: some View {
-    Form {
-      Section {
-        ForEach(CatalogModel.all) { row($0) }
-        if ModelStore.isModel(otherPath) {
-          ModelRow(name: ModelStore.name(of: otherPath), detail: (otherPath as NSString).abbreviatingWithTildeInPath) {
-            useButton(otherPath)
-          }
-          .contextMenu { showInFinder(otherPath) }
-        }
-      } header: {
-        Text("Driving Model")
-      } footer: {
-        VStack(alignment: .leading, spacing: 8) {
-          if let failure = server.switchFailure { Text(failure).foregroundStyle(.red) }
-          if server.isDriving {
-            Text("The comma is driving on this model. Switch when it is parked.")
-          } else {
-            Text("Switching restarts the server. Models are downloaded from comma's page on Hugging Face and converted on this Mac.")
-          }
-          Button("Use Another Folder…", action: chooseFolder).disabled(server.isDriving)
-        }
-      }
-
-      Section("Running Now") {
-        LabeledContent("Model", value: server.status.ready ? server.status.modelName ?? "Unnamed" : "Not loaded")
-        if server.status.ready {
-          LabeledContent("Checkpoint") {
-            Text(server.status.modelCheckpoint)
-              .monospaced()
-              .lineLimit(1)
-              .truncationMode(.middle)
-              .help(server.status.modelCheckpoint)
-              .textSelection(.enabled)
-          }
-        }
-        LabeledContent("Device", value: server.device)
-      }
-    }
-    .formStyle(.grouped)
-    .onAppear {
-      models.refresh()
-      rememberOther()
-    }
-    .confirmationDialog("Delete \(deleting?.name ?? "")?", isPresented: .init(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                        presenting: deleting) { model in
-      Button("Delete", role: .destructive) { models.delete(model) }
-    } message: { _ in
-      Text("It frees about 760 MB. You can download it again.")
-    }
-  }
-
-  private func row(_ model: CatalogModel) -> some View {
-    let path = ModelStore.path(model)
-    let installed = models.installed.contains(model.id)
-    return ModelRow(name: model.name, detail: model.released, failure: models.failures[model.id]) {
-      switch models.work[model.id] {
-      case .downloading(let fraction):
-        ProgressView(value: fraction).frame(width: 90).accessibilityLabel("Downloading \(model.name)")
-        Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit().foregroundStyle(.secondary)
-        Button("Cancel") { models.cancel(model) }
-      case .converting:
-        ProgressView().controlSize(.small)
-        Text("Converting…").foregroundStyle(.secondary)
-      case nil where installed:
-        useButton(path)
-      case nil:
-        Text(model.bytes, format: .byteCount(style: .file)).foregroundStyle(.secondary)
-        Button("Download") {
-          models.download(model) {
-            // the first model: nothing to choose between
-            if !ModelStore.isModel(server.modelPath) { server.use(model: path) }
-          }
-        }
-        .accessibilityLabel("Download \(model.name)")
-      }
-    }
-    .contextMenu {
-      if installed {
-        showInFinder(path)
-        Button("Delete…", role: .destructive) { deleting = model }.disabled(server.modelPath == path)
-      }
-    }
-  }
-
-  @ViewBuilder private func useButton(_ path: String) -> some View {
-    if server.modelPath == path {
-      if server.state == .starting {
-        ProgressView().controlSize(.small)
-        Text("Loading…").foregroundStyle(.secondary)
-      } else {
-        Label("Selected", systemImage: "checkmark").foregroundStyle(.tint)
-      }
-    } else {
-      Button("Use") { server.use(model: path) }
-        .disabled(server.isDriving)
-        .accessibilityLabel("Use \(ModelStore.name(of: path))")
-    }
-  }
-
-  private func showInFinder(_ path: String) -> some View {
-    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
-  }
-
-  private func rememberOther() {
-    let path = server.modelPath
-    if ModelStore.isModel(path), !CatalogModel.all.contains(where: { ModelStore.path($0) == path }) { otherPath = path }
-  }
-
-  private func chooseFolder() {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
-    panel.message = "Choose a model folder made by tools/onnx2mlx.py (graph.json and weights.safetensors)"
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    guard ModelStore.isModel(url.path) else {
-      let alert = NSAlert()
-      alert.messageText = "That folder is not a converted model."
-      alert.informativeText = "It needs graph.json and weights.safetensors."
-      alert.runModal()
-      return
-    }
-    server.use(model: url.path)
-    rememberOther()
-  }
-}
-
-/// A model's name on the left; what it is doing, or can do, on the right.
-private struct ModelRow<Trailing: View>: View {
-  let name: String
-  let detail: String
-  var failure: String?
-  @ViewBuilder let trailing: Trailing
-
-  var body: some View {
-    LabeledContent {
-      HStack { trailing }
-    } label: {
-      Text(name)
-      Text(detail).lineLimit(1).truncationMode(.middle)
-      if let failure { Text(failure).foregroundStyle(.red) }
-    }
   }
 }
 
