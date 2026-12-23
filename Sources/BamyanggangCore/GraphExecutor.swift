@@ -24,6 +24,10 @@ public final class GraphExecutor {
   private var constInts: [String: [Int]] = [:]
   /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
   private var folded: Set<String> = []
+  /// 2D MatMul weights stored transposed (see `transposeMatMulWeights`).
+  private var transposed: Set<String> = []
+  /// Final MatMul of each written-out attention -> its fused form.
+  private var attention: [String: Attention] = [:]
 
   public init(directory: URL) throws {
     spec = try GraphSpec.load(from: directory)
@@ -34,6 +38,8 @@ public final class GraphExecutor {
     try validateOps()
     prepareConvWeights()
     try foldConstants()
+    transposeMatMulWeights()
+    attention = findAttention()
   }
 
   /// Nodes whose inputs are all constants (masks, position embeddings, ...) give the same result
@@ -57,7 +63,7 @@ public final class GraphExecutor {
   public static let supportedOps: Set<String> = [
     "Add", "Sub", "Mul", "Div", "Cast", "Concat", "Conv", "Expand", "Gather", "GatherND", "Gelu", "Gemm",
     "LayerNormalization", "MatMul", "Not", "ReduceMax", "ReduceMean", "Reshape", "Sigmoid", "Slice",
-    "Softmax", "Split", "Squeeze", "Transpose", "Unsqueeze", "Where", "Contiguous", "Identity",
+    "Softmax", "Split", "Squeeze", "Tanh", "Transpose", "Unsqueeze", "Where", "Contiguous", "Identity",
   ]
 
   private func validateOps() throws {
@@ -77,6 +83,52 @@ public final class GraphExecutor {
     eval(Array(weights.values))
   }
 
+  /// MLX's SIMD matmul kernels run ~5% faster (M4) on `a @ w.T` than on `a @ w`. Not done on NAX GPUs,
+  /// whose kernels are different and are tuned for in `matmulNAX`.
+  private func transposeMatMulWeights() {
+    guard !Self.hasNAX else { return }
+    let others = Set(spec.nodes.flatMap { $0.op == "MatMul" ? Array($0.inputs.prefix(1)) : $0.inputs })
+      .union(spec.outputs.map(\.name))
+    for node in spec.nodes where node.op == "MatMul" && !folded.contains(node.name) {
+      let name = node.inputs[1]
+      guard let w = weights[name], w.ndim == 2, !others.contains(name), transposed.insert(name).inserted else { continue }
+      let t = contiguous(w.T)
+      eval(t)
+      weights[name] = t
+    }
+  }
+
+  private struct Attention {
+    let queries, keys, values: String
+    let mask: String?
+    let scale: Float
+  }
+
+  /// Finds `softmax(where(!mask, -inf, q @ k.T * scale)) @ v` (the mask is optional), which MLX runs as
+  /// one kernel. The replaced nodes are still traced, but nothing uses them, so they never run.
+  private func findAttention() -> [String: Attention] {
+    var producer: [String: NodeSpec] = [:]
+    for n in spec.nodes { for o in n.outputs { producer[o] = n } }
+    var found: [String: Attention] = [:]
+    for n in spec.nodes where n.op == "MatMul" {
+      guard let soft = producer[n.inputs[0]], soft.op == "Softmax", [-1, 3].contains(soft.int("axis") ?? -1),
+            var score = producer[soft.inputs[0]] else { continue }
+      var mask: String?
+      if score.op == "Where" {
+        guard let not = producer[score.inputs[0]], not.op == "Not", let fill = weights[score.inputs[1]], fill.size == 1,
+              fill.item(Float.self) == -.infinity, let scaled = producer[score.inputs[2]] else { continue }
+        mask = not.inputs[0]
+        score = scaled
+      }
+      guard score.op == "Mul", let scale = weights[score.inputs[1]], scale.size == 1,
+            let qk = producer[score.inputs[0]], qk.op == "MatMul",
+            let kT = producer[qk.inputs[1]], kT.op == "Transpose", kT.ints("perm") == [0, 1, 3, 2] else { continue }
+      found[n.name] = Attention(queries: qk.inputs[0], keys: kT.inputs[0], values: n.inputs[1], mask: mask,
+                                scale: scale.item(Float.self))
+    }
+    return found
+  }
+
   /// Output dtype of every node (lazy, nothing is evaluated). Diagnostics only.
   public func dtypes(_ feeds: [String: MLXArray]) throws -> [(name: String, op: String, dtype: DType, shapes: [[Int]])] {
     var env = weights
@@ -94,7 +146,13 @@ public final class GraphExecutor {
   public func run(_ feeds: [String: MLXArray]) throws -> [String: MLXArray] {
     var env = weights
     for (k, v) in feeds { env[k] = v }
+    var nhwc: [String: MLXArray] = [:]
     for node in spec.nodes where !folded.contains(node.name) {
+      if let y = try channelsLast(node, env, nhwc) {
+        nhwc[node.outputs[0]] = y
+        env[node.outputs[0]] = y.transposed(0, 3, 1, 2)
+        continue
+      }
       let outs = try execute(node, env)
       for (name, value) in zip(node.outputs, outs) where !name.isEmpty {
         env[name] = value
@@ -104,6 +162,27 @@ public final class GraphExecutor {
       guard let v = env[o.name] else { throw GraphError.missingValue(node: "graph", name: o.name) }
       return (o.name, v)
     })
+  }
+
+  /// ONNX images are NCHW but MLX's convs (and the blocks' MLPs) are NHWC. Results that come out of an
+  /// NHWC op stay NHWC through Add/Mul, so the residual path isn't copied between layouts in every block.
+  /// Returns the NHWC result, or nil if the node isn't on such a path.
+  private func channelsLast(_ n: NodeSpec, _ env: [String: MLXArray], _ nhwc: [String: MLXArray]) throws -> MLXArray? {
+    switch n.op {
+    case "Transpose" where n.ints("perm") == [0, 3, 1, 2]:
+      return env[n.inputs[0]]
+    case "Conv":
+      return try execute(n, env)[0].transposed(0, 2, 3, 1)
+    case "Add", "Mul":
+      guard n.inputs.contains(where: { nhwc[$0] != nil }) else { return nil }
+      let xs = n.inputs.compactMap { name in
+        nhwc[name] ?? env[name].flatMap { $0.ndim == 4 ? $0.transposed(0, 2, 3, 1) : nil }
+      }
+      guard xs.count == 2 else { return nil }
+      return n.op == "Add" ? xs[0] + xs[1] : xs[0] * xs[1]
+    default:
+      return nil
+    }
   }
 
   /// Evaluates node by node and returns (node, op, ms) sorted by cost. Diagnostics only.
@@ -152,8 +231,15 @@ public final class GraphExecutor {
     case "Contiguous", "Identity": return [try input(0)]
     case "Not": return [logicalNot(try input(0))]
     case "Sigmoid": return [sigmoid(try input(0))]
+    case "Tanh": return [tanh(try input(0))]
     case "Where": return [which(try input(0), try input(1), try input(2))]
-    case "MatMul": return [Self.matmulNAX(try input(0), try input(1))]
+    case "MatMul":
+      if let a = attention[n.name], let q = env[a.queries], let k = env[a.keys], let v = env[a.values] {
+        let mask = a.mask.flatMap { env[$0] }.map { MLXFast.ScaledDotProductAttentionMaskMode.array($0) }
+        return [MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: a.scale, mask: mask ?? .none)]
+      }
+      if transposed.contains(n.inputs[1]) { return [Self.matmulTransposed(try input(0), try input(1))] }
+      return [Self.matmulNAX(try input(0), try input(1))]
 
     case "Cast":
       guard let to = n.int("to"), let dtype = Self.onnxDType(to) else {
@@ -291,10 +377,9 @@ public final class GraphExecutor {
       guard (n.int("axis") ?? -1) == -1 || n.int("axis") == x.ndim - 1 else {
         throw GraphError.badAttribute(node: n.name, "LayerNorm axis \(n.int("axis") ?? 0)")
       }
-      // stash_type=1: statistics in fp32, like the ONNX reference.
-      let y = MLXFast.layerNorm(x.asType(.float32), weight: optionalInput(1)?.asType(.float32),
-                                bias: optionalInput(2)?.asType(.float32), eps: n.float("epsilon") ?? 1e-5)
-      return [y.asType(x.dtype)]
+      // stash_type=1 (statistics in fp32) is what MLX's kernel does for fp16 inputs too.
+      return [MLXFast.layerNorm(x, weight: optionalInput(1)?.asType(x.dtype), bias: optionalInput(2)?.asType(x.dtype),
+                                eps: n.float("epsilon") ?? 1e-5)]
 
     case "Conv":
       let x = try input(0), w = try input(1)
@@ -307,8 +392,16 @@ public final class GraphExecutor {
         throw GraphError.badAttribute(node: n.name, "auto_pad \(ap)")
       }
       let s = n.ints("strides") ?? [1, 1], d = n.ints("dilations") ?? [1, 1]
-      var y = conv2d(x.transposed(0, 2, 3, 1), w, stride: .init((s[0], s[1])), padding: .init((pads[0], pads[1])),
-                     dilation: .init((d[0], d[1])), groups: n.int("group") ?? 1)
+      var image = x.transposed(0, 2, 3, 1)
+      let groups = n.int("group") ?? 1, height = image.dim(1)
+      // MLX's depthwise kernel only takes heights that are a multiple of 8, and is 4x faster than the
+      // fallback: zero-pad the bottom (as the conv itself does) and drop the extra rows.
+      let extend = groups > 1 && groups == image.dim(3) && height % 8 != 0 && image.dim(2) % 8 == 0
+        && s == [1, 1] && d == [1, 1] && w.dim(1) <= 7 && w.dim(1) == 2 * pads[0] + 1 && w.dim(2) == 2 * pads[1] + 1
+      if extend { image = padded(image, widths: [0, .init((0, 8 - height % 8)), 0, 0]) }
+      var y = conv2d(image, w, stride: .init((s[0], s[1])), padding: .init((pads[0], pads[1])),
+                     dilation: .init((d[0], d[1])), groups: groups)
+      if extend { y = y[0..., ..<height] }
       if let b = optionalInput(2) { y = y + b }
       return [y.transposed(0, 3, 1, 2)]
 
@@ -332,11 +425,22 @@ public final class GraphExecutor {
   static func matmulNAX(_ a: MLXArray, _ b: MLXArray) -> MLXArray {
     guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0) else { return matmul(a, b) }
     let k = b.dim(0), n = b.dim(1), m = a.size / k
-    // mlx's split-K condition (matmul.cpp, "Small M×N with large K")
-    let splitK = ((m + 15) / 16) * ((n + 15) / 16) <= 1024 && k / 16 >= 8 && k >= max(m, n)
-    guard splitK, m >= 64, k % 32 == 0 else { return matmul(a, b) }
+    guard usesSplitK(m, n, k) else { return matmul(a, b) }
     let halves = matmul(a.reshaped([m, 2, k / 2]).transposed(1, 0, 2), b.reshaped([2, k / 2, n]))
     return halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+  }
+
+  /// `a @ bT.T` for a 2D weight stored transposed; avoids split-K like `matmulNAX` (~9% faster on an M4).
+  static func matmulTransposed(_ a: MLXArray, _ bT: MLXArray) -> MLXArray {
+    let k = bT.dim(1), n = bT.dim(0), m = a.size / k
+    guard a.ndim >= 2, usesSplitK(m, n, k) else { return matmul(a, bT.T) }
+    let halves = matmul(a.reshaped([m, 2, k / 2]).transposed(1, 0, 2), bT.reshaped([n, 2, k / 2]).transposed(1, 2, 0))
+    return halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+  }
+
+  /// mlx's split-K condition (matmul.cpp, "Small M×N with large K"), where halving K pays off.
+  private static func usesSplitK(_ m: Int, _ n: Int, _ k: Int) -> Bool {
+    ((m + 15) / 16) * ((n + 15) / 16) <= 1024 && k / 16 >= 8 && k >= max(m, n) && m >= 64 && k % 32 == 0
   }
 
   static func onnxDType(_ t: Int) -> DType? {
