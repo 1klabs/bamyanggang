@@ -54,9 +54,25 @@ struct ModelProfile: Identifiable, Codable, Hashable, Sendable {
   var isReady: Bool { ModelStore.isModel(path) }
 }
 
-extension Quantization {
-  var tag: String { self == .none ? "fp16" : rawValue }
+extension ModelMode {
+  var label: String {
+    switch self {
+    case .fp16: "FP16"
+    case .int8: "INT8"
+    case .neuralEngine: "Neural Engine"
+    }
+  }
 
+  var explanation: String {
+    switch self {
+    case .fp16: "The model as comma made it, on the GPU."
+    case .int8: "8-bit weights on the GPU, about half the size. The outputs differ slightly from FP16's."
+    case .neuralEngine: "Runs beside the GPU, at a fraction of its power. The outputs differ slightly from FP16's. About 19 ms a frame on an M2."
+    }
+  }
+}
+
+extension Quantization {
   var label: String {
     switch self {
     case .none: "None (fp16)"
@@ -76,15 +92,23 @@ final class ModelStore {
 
   nonisolated static let directory = URL.applicationSupportDirectory.appending(path: "Bamyanggang/models")
 
-  private(set) var profiles: [ModelProfile] = []
+  private(set) var profiles: [ModelProfile] = [] {
+    didSet { for p in profiles where modes[p.id] == nil && p.isReady { modes[p.id] = .of(URL(fileURLWithPath: p.path)) } }
+  }
+  private var modes: [ModelProfile.ID: ModelMode] = [:]
   private(set) var work: [ModelProfile.ID: Work] = [:]
   private(set) var failures: [ModelProfile.ID: String] = [:]
   private var tasks: [ModelProfile.ID: Task<Void, Never>] = [:]
 
   init() {
     if let data = UserDefaults.standard.data(forKey: "modelProfiles"),
-       let saved = try? JSONDecoder().decode([ModelProfile].self, from: data) { profiles = saved }
+       let saved = try? JSONDecoder().decode([ModelProfile].self, from: data) { load(saved) }
   }
+
+  private func load(_ saved: [ModelProfile]) { profiles = saved }  // in a method, so that didSet runs
+
+  /// How the profile's model runs here.
+  func mode(_ profile: ModelProfile) -> ModelMode { modes[profile.id] ?? (profile.quantization == .int8 ? .int8 : .fp16) }
 
   /// Unfinished installs are not saved: there is nothing to run, or to resume.
   private func save() {
@@ -93,7 +117,7 @@ final class ModelStore {
   }
 
   nonisolated static func isModel(_ path: String) -> Bool {
-    ["graph.json", "weights.safetensors"].allSatisfy { FileManager.default.fileExists(atPath: "\(path)/\($0)") }
+    ModelMode.isModel(URL(fileURLWithPath: path))
   }
 
   func has(path: String) -> Bool { profiles.contains { $0.path == path } }
@@ -106,12 +130,12 @@ final class ModelStore {
   /// Adds a model folder that is already converted.
   @discardableResult
   func add(folder path: String) throws -> ModelProfile {
-    guard Self.isModel(path) else { throw ModelError("That folder is not a converted model: it needs graph.json and weights.safetensors.") }
+    guard Self.isModel(path) else { throw ModelError("That folder is not a converted model: it needs graph.json, and weights.safetensors or neural.mlmodelc.") }
     if let known = profiles.first(where: { $0.path == path }) { return known }
     let url = URL(fileURLWithPath: path)
     let metadata = try GraphSpec.load(from: url).metadata
     let profile = ModelProfile(name: metadata.modelName ?? url.lastPathComponent, path: path,
-                               checkpoint: metadata.modelCheckpoint, quantization: try Quantization.of(url))
+                               checkpoint: metadata.modelCheckpoint, quantization: ModelMode.of(url) == .int8 ? .int8 : .none)
     profiles.append(profile)
     save()
     return profile
@@ -159,6 +183,7 @@ final class ModelStore {
           try await Task.detached { try Self.convert(model, profile.quantization, from: file, to: place) }.value
         }
         work[id] = nil
+        modes[id] = .of(place)
         save()
         done(profile)
       } catch where Task.isCancelled || (error as? URLError)?.code == .cancelled {

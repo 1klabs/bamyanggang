@@ -1,0 +1,195 @@
+import CoreML
+import CryptoKit
+import Foundation
+import os
+
+/// Impala or Springbock on the Neural Engine, through a Core ML model made by tools/coreml/convert.py: a folder with `graph.json` and
+/// `neural.mlmodelc`. Everything but the queues is in that model. It leaves the GPU alone and draws far less power than it, but
+/// rounds in its own way: outputs are close to the graph's (about 0.5% on average), not the same bits.
+public final class NeuralModel {
+  public static func file(in directory: URL) -> URL { directory.appending(path: "neural.mlmodelc") }
+  public static func exists(in directory: URL) -> Bool { FileManager.default.fileExists(atPath: file(in: directory).path) }
+
+  /// The graphs whose queues `step` keeps, read the way it reads them: Impala v1.2, and Springbock (December 8, 2026).
+  static let supported: Set<String> = ["4f9c7c4b6c9bf5eefe2f52baec4b0d93582a90127d6e48f9392c2de99cfca24b", "e2b783ecc4c2b693de0a55b14b10c9d4805e9626c5901348cd965a36a8e248f8"]
+
+  /// What a session carries between frames, kept as the model takes it.
+  final class State {
+    var images = [Float16](repeating: 0, count: 5 * NeuralModel.imageCount)       // 5 slots of [2, 6, 128, 256]
+    var features = [Float16](repeating: 0, count: 128 * NeuralModel.featureCount) // 128 slots of [32, 512]
+    var desire = [Float](repeating: 0, count: 132 * 8)
+    var frame = 0
+  }
+
+  static let imageCount = 2 * 6 * 128 * 256, featureCount = 16384, outputCount = 18452
+  private let model: MLModel
+  private let images, history, condition: MLMultiArray
+  private let input: MLDictionaryFeatureProvider
+  /// From here on the conditioning values overflow half precision in the graph, and MLX's outputs aren't numbers. The Neural Engine
+  /// hides that, and NaN as well, and answers with something that looks fine. So the inputs are checked instead.
+  private let conditionLimit: Float
+  private let companion = Companion()
+  /// Off only to measure what it does (`neural-bench --no-companion`).
+  public var usesCompanion = true
+  /// Of the last step, in ms: preparing the inputs, Core ML, reading the outputs.
+  private(set) var lastTimes = (prepare: 0.0, predict: 0.0, read: 0.0)
+
+  init(directory: URL) throws {
+    let configuration = MLModelConfiguration()
+    configuration.computeUnits = .cpuAndNeuralEngine
+    model = try MLModel(contentsOf: Self.file(in: directory), configuration: configuration)
+    guard let limit = (model.modelDescription.metadata[.creatorDefinedKey] as? [String: String])?["condition_limit"].flatMap(Float.init) else {
+      throw NeuralError.unsupported("neural.mlmodelc is from an older tools/coreml/convert.py")
+    }
+    conditionLimit = limit
+    func array(_ shape: [Int]) throws -> MLMultiArray {
+      let a = try MLMultiArray(shape: shape as [NSNumber], dataType: .float16)
+      // filled below as plain memory
+      guard a.strides.map(\.intValue) == shape.indices.map({ shape[($0 + 1)...].reduce(1, *) }) else { throw NeuralError.unsupported("Core ML array layout") }
+      return a
+    }
+    (images, history, condition) = (try array([1, 24, 128, 256]), try array([1, 8, 32, 512]), try array([1, 9, 204]))
+    input = try MLDictionaryFeatureProvider(dictionary: ["images": images, "history": history, "condition": condition])
+  }
+
+  func step(_ frame: [String: Data], state: State) throws -> [Float] {
+    usesCompanion ? try companion.during { try run(frame, state) } : try run(frame, state)
+  }
+
+  private func run(_ frame: [String: Data], _ state: State) throws -> [Float] {
+    guard let image = frame["new_img"], image.count == Self.imageCount else { throw NeuralError.unsupported("no input new_img") }
+    let desire = try Self.floats(frame, "desire", 8), traffic = try Self.floats(frame, "traffic_convention", 2), action = try Self.floats(frame, "action_t", 2)
+    let t0 = Self.now()
+    let n = state.frame, now = n % 5, old = (n + 1) % 5, camera = Self.imageCount / 2
+    state.images.withUnsafeMutableBufferPointer { slots in
+      image.withUnsafeBytes { raw in
+        let from = raw.bindMemory(to: UInt8.self), to = slots.baseAddress! + now * Self.imageCount
+        for i in 0..<Self.imageCount { to[i] = Float16(from[i]) }
+      }
+      images.withUnsafeMutableBytes { raw, _ in
+        // per camera: the frame 4 before this one, then this one
+        for (k, slot) in [old, now, old, now].enumerated() {
+          memcpy(raw.baseAddress! + k * camera * 2, slots.baseAddress! + slot * Self.imageCount + k / 2 * camera, camera * 2)
+        }
+      }
+    }
+    state.desire.removeFirst(8)
+    state.desire += desire
+    let usable = condition.withUnsafeMutableBytes { raw, _ in
+      let c = raw.bindMemory(to: Float16.self)
+      Self.writeCondition(c.baseAddress!, stride: 204, state.desire, traffic, action)
+      return (0..<9).allSatisfy { f in (0..<204).reduce(Float(0)) { $0 + abs(Float(c[f * 204 + $1])) } < conditionLimit }  // false for NaN
+    }
+    guard usable else { return [Float](repeating: .nan, count: Self.outputCount) }
+    state.features.withUnsafeBytes { slots in
+      history.withUnsafeMutableBytes { raw, _ in
+        for k in 0..<8 { memcpy(raw.baseAddress! + k * Self.featureCount * 2, slots.baseAddress! + (n + 96 + 4 * k) % 128 * Self.featureCount * 2, Self.featureCount * 2) }
+      }
+    }
+
+    let t1 = Self.now()
+    guard let out = try model.prediction(from: input).featureValue(for: "outputs")?.multiArrayValue, out.count == Self.outputCount, out.dataType == .float16,
+          out.strides.last == 1 else { throw NeuralError.unsupported("Core ML outputs") }
+    let t2 = Self.now()
+    defer { lastTimes = ((t1 - t0) * 1e3, (t2 - t1) * 1e3, (Self.now() - t2) * 1e3) }
+    return out.withUnsafeBytes { raw in
+      let y = raw.bindMemory(to: Float16.self)
+      state.features.withUnsafeMutableBytes { _ = memcpy($0.baseAddress! + n % 128 * Self.featureCount * 2, raw.baseAddress! + 2066 * 2, Self.featureCount * 2) }
+      state.frame = n + 1
+      return (0..<Self.outputCount).map { Float(y[$0]) }
+    }
+  }
+
+  private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+
+  private static func floats(_ frame: [String: Data], _ name: String, _ count: Int) throws -> [Float] {
+    guard let d = frame[name], d.count == 4 * count else { throw NeuralError.unsupported("no input \(name)") }
+    return d.withUnsafeBytes { raw in (0..<count).map { raw.loadUnaligned(fromByteOffset: 4 * $0, as: Float.self) } }
+  }
+
+  /// The graph's conditioning, [9, 204]: per history frame the largest desire of every 4 frames, 25 of them; then the traffic convention
+  /// and the action delays.
+  static func writeCondition(_ c: UnsafeMutablePointer<Float16>, stride: Int, _ q: [Float], _ traffic: [Float], _ actionT: [Float]) {
+    var groups = [Float16](repeating: 0, count: 33 * 8)
+    // the largest of four frames, and NaN if any of them is, as MLX's reduction has it
+    for g in 0..<33 { for j in 0..<8 {
+      groups[g * 8 + j] = Float16((1..<4).reduce(q[g * 32 + j]) { m, i in let v = q[(g * 4 + i) * 8 + j]; return m.isNaN || v.isNaN ? .nan : max(m, v) })
+    } }
+    for f in 0..<9 {
+      for k in 0..<25 { for j in 0..<8 { c[f * stride + k * 8 + j] = groups[(f + k) * 8 + j] } }
+      c[f * stride + 200] = Float16(traffic[0]); c[f * stride + 201] = Float16(traffic[1])
+      c[f * stride + 202] = Float16(actionT[0]); c[f * stride + 203] = Float16(actionT[1])
+    }
+  }
+}
+
+enum NeuralError: Error, CustomStringConvertible {
+  case unsupported(String)
+  var description: String { switch self { case .unsupported(let s): s } }
+}
+
+/// Keeps one performance core busy while a step runs. The thread that runs the step only waits for the Neural Engine, and with no
+/// performance core working the clocks of the chip's shared logic and of its memory spend most of the step below their top state: at 20 Hz
+/// a step takes 29 ms then, and 19 ms with a core awake, as it does back to back. Any other program that keeps such a core busy has
+/// the same effect, one on an efficiency core has none (tools/power/clocks.c). About 1 W more while frames come in, nothing otherwise. Same bits.
+private final class Companion {
+  private final class Signal: @unchecked Sendable {
+    let wake = DispatchSemaphore(value: 0)
+    let state = OSAllocatedUnfairLock(initialState: (working: false, over: false))
+  }
+  private let signal = Signal()
+
+  init() {
+    let signal = signal
+    let thread = Thread {
+      while true {
+        signal.wake.wait()
+        while signal.state.withLock({ $0.working }) {}
+        if signal.state.withLock({ $0.over }) { return }
+      }
+    }
+    thread.name = "neural engine companion"
+    thread.qualityOfService = .userInteractive
+    thread.start()
+  }
+
+  deinit {
+    signal.state.withLock { $0 = (false, true) }
+    signal.wake.signal()
+  }
+
+  func during<T>(_ body: () throws -> T) rethrows -> T {
+    signal.state.withLock { $0.working = true }
+    signal.wake.signal()
+    defer { signal.state.withLock { $0.working = false } }
+    return try body()
+  }
+}
+
+extension GraphSpec {
+  /// SHA-256 of the graph itself: ops, wiring, attributes, input and output shapes, not the weights.
+  var digest: String {
+    var h = SHA256()
+    func add(_ s: String) { h.update(data: Data((s + "\n").utf8)) }
+    for t in inputs + outputs { add("\(t.name) \(t.dtype) \(t.shape)") }
+    for n in nodes {
+      add("\(n.domain):\(n.op) \(n.inputs) \(n.outputs)")
+      for (k, v) in n.attrs.sorted(by: { $0.key < $1.key }) { add("\(k)=\(v.canonical)") }
+    }
+    return h.finalize().map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+private extension AttrValue {
+  /// Stable text for hashing.
+  var canonical: String {
+    switch self {
+    case .int(let v): "\(v)"
+    case .float(let v): "\(Float(v))"
+    case .string(let v): v
+    case .ints(let v): "\(v)"
+    case .floats(let v): "\(v.map { Float($0) })"
+    case .other: "-"
+    }
+  }
+}

@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self],
+    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self, NeuralBench.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -20,7 +20,7 @@ struct Serve: AsyncParsableCommand {
 
   @Option(help: "Address to bind.") var host = "0.0.0.0"
   @Option(help: "Port (KServe/Triton HTTP default is 8000).") var port = 8000
-  @Option(help: "Model directory from tools/onnx2mlx.py (graph.json + weights.safetensors).")
+  @Option(help: "Model directory: graph.json + weights.safetensors (tools/onnx2mlx.py), or + neural.mlmodelc (tools/coreml/convert.py).")
   var model = "Models/big_driving"
 
   func run() async throws {
@@ -95,6 +95,7 @@ struct Profile: AsyncParsableCommand {
   func run() async throws {
     let directory = URL(fileURLWithPath: model)
     let compiled = try DrivingModel(directory: directory)
+    guard compiled.neural == nil else { throw ValidationError("profile is for models that run through MLX, see neural-bench") }
     let frame = Dictionary(uniqueKeysWithValues: compiled.inputs.map {
       ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
     })
@@ -160,11 +161,9 @@ struct Soak: AsyncParsableCommand {
 
   func run() async throws {
     let driving = try DrivingModel(directory: URL(fileURLWithPath: model))
-    let frame = Dictionary(uniqueKeysWithValues: driving.inputs.map {
-      ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
-    })
+    let session = Session(model: driving)
+    let frame = Dictionary(uniqueKeysWithValues: driving.inputs.map { ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size)) })
     let sensors = ThermalSensors()
-    var state = driving.initialState()
     let period = UInt64(1e9 / hz)
     let start = DispatchTime.now().uptimeNanoseconds
     let end = start + UInt64(minutes * 60e9)
@@ -182,9 +181,7 @@ struct Soak: AsyncParsableCommand {
       next += period
       let t0 = DispatchTime.now().uptimeNanoseconds
       if t0 > next { late += 1; next = t0 }  // can't keep up: don't queue a burst behind it
-      let (out, newState) = driving.step(frame, state: state)
-      eval([out] + newState)
-      state = newState
+      _ = try session.step(frame, seq: nil, start: false)
       let t1 = DispatchTime.now().uptimeNanoseconds
       steps.append(Double(t1 - t0) / 1e6)
       if t1 >= nextRead {

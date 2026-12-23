@@ -15,7 +15,7 @@ struct ModelPane: View {
     HStack(spacing: 0) {
       VStack(spacing: 0) {
         List(models.profiles, selection: $selection) { profile in
-          ProfileRow(profile: profile, status: status(profile))
+          ProfileRow(profile: profile, mode: models.mode(profile), status: status(profile))
             .contextMenu {
               Button("Use This Model") { server.use(profile) }.disabled(!canUse(profile))
               Button("Show in Finder") { showInFinder(profile) }.disabled(!profile.isReady)
@@ -59,7 +59,7 @@ struct ModelPane: View {
     .sheet(isPresented: $adding) {
       AddModelSheet(models: models) { selection = $0.id } ready: { useIfFirst($0) }
     }
-    .confirmationDialog("Remove \(removing.map { "\($0.name) (\($0.quantization.tag))" } ?? "")?", isPresented: .init(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+    .confirmationDialog("Remove \(removing.map { "\($0.name) (\(models.mode($0).label))" } ?? "")?", isPresented: .init(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                         presenting: removing) { profile in
       Button("Remove", role: .destructive) {
         server.forget(profile)
@@ -104,7 +104,12 @@ struct ModelPane: View {
         }
       }
       Section {
-        LabeledContent("Quantization", value: profile.quantization.label)
+        LabeledContent {
+          Text(models.mode(profile).label)
+        } label: {
+          Text("Mode")
+          Text(models.mode(profile).explanation)
+        }
         LabeledContent("Checkpoint") { path(profile.checkpoint) }
         LabeledContent("Location") {
           HStack {
@@ -113,7 +118,7 @@ struct ModelPane: View {
               .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(!profile.isReady)
           }
         }
-        LabeledContent("Device", value: server.device)
+        LabeledContent("Device", value: models.mode(profile) == .neuralEngine ? "Neural Engine" : server.device)
       }
     }
     .formStyle(.grouped)
@@ -157,6 +162,7 @@ struct ModelPane: View {
 
 private struct ProfileRow: View {
   let profile: ModelProfile
+  let mode: ModelMode
   let status: (text: String, color: Color)
 
   var body: some View {
@@ -164,7 +170,7 @@ private struct ProfileRow: View {
       Label {
         VStack(alignment: .leading) {
           Text(profile.name).lineLimit(1)
-          Text(profile.quantization.tag).font(.caption).foregroundStyle(.secondary)
+          Text(mode.label).font(.caption).foregroundStyle(.secondary)
         }
       } icon: {
         Image(systemName: "cpu")

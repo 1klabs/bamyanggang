@@ -71,7 +71,8 @@ public actor Engine {
   public init(modelDirectory: URL) throws {
     model = try DrivingModel(directory: modelDirectory)
     let weights = modelDirectory.appendingPathComponent("weights.safetensors")
-    residentBytes = 2 * ((try? FileManager.default.attributesOfItem(atPath: weights.path)[.size] as? Int) ?? 0)
+    // Core ML keeps its own copy of a Neural Engine model
+    residentBytes = model.neural != nil ? 0 : 2 * ((try? FileManager.default.attributesOfItem(atPath: weights.path)[.size] as? Int) ?? 0)
     // Same names/shapes as the non-state inputs of openpilot's stateful driving ONNX;
     // state_* tensors stay on the server (Triton-style implicit sequence state).
     inputs = try model.inputs.map { spec in
@@ -91,7 +92,7 @@ public actor Engine {
     outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, sentRanges.reduce(0) { $0 + $1.count }])]
     status.modelName = model.metadata.modelName
     status.modelCheckpoint = model.metadata.modelCheckpoint
-    status.backend = "mlx"
+    status.backend = model.backend
   }
 
   /// Runs throwaway steps so MLX traces/compiles the graph before the first real request,
@@ -99,9 +100,9 @@ public actor Engine {
   public func warmup() {
     let session = Session(model: model)
     let frame = Dictionary(uniqueKeysWithValues: model.inputs.map {
-      ($0.name, MLXArray.zeros($0.shape, dtype: DrivingModel.dtype($0.dtype)))
+      ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size))
     })
-    for i in 0..<3 { _ = session.step(frame, seq: i, start: i == 0) }
+    for i in 0..<3 { _ = try? session.step(frame, seq: i, start: i == 0) }
     status.ready = true
   }
 
@@ -183,23 +184,21 @@ public actor Engine {
       parameters["model_name"] = .string(name)
     }
     return ModelMetadataResponse(
-      name: Self.modelName, versions: ["1"], platform: "mlx", inputs: inputs, outputs: outputs,
+      name: Self.modelName, versions: ["1"], platform: model.backend, inputs: inputs, outputs: outputs,
       parameters: parameters)
   }
 
   func infer(_ req: DecodedInferRequest, client: String?) async throws -> (InferResponse, [String: [Float]]) {
     await waitForTurn(req)
     let t0 = DispatchTime.now().uptimeNanoseconds
-    var frame: [String: MLXArray] = [:]
-    for (meta, spec) in zip(inputs, model.inputs) {
-      frame[meta.name] = MLXArray(try req.tensor(meta), spec.shape, dtype: DrivingModel.dtype(spec.dtype))
-    }
+    var frame: [String: Data] = [:]
+    for meta in inputs { frame[meta.name] = try req.tensor(meta) }
 
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0
     let start = params["sequence_start"]?.bool ?? false
     let session = self.session(for: sequenceId, start: start)
-    let result = session.step(frame, seq: req.request.id.flatMap(Int.init), start: start)
+    let result = try session.step(frame, seq: req.request.id.flatMap(Int.init), start: start)
     if params["sequence_end"]?.bool == true { sessions[sequenceId] = nil }
 
     let t1 = DispatchTime.now().uptimeNanoseconds

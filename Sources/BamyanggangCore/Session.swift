@@ -10,33 +10,54 @@ public struct StepResult: Sendable {
 /// One driving session (= one OIP sequence): owns the model state between frames.
 public final class Session {
   public let model: DrivingModel
-  private var state: [MLXArray]
+  private var state: State
   public private(set) var lastSeq: Int?
   public private(set) var framesSinceReset = 0
 
   public init(model: DrivingModel) {
     self.model = model
-    state = model.initialState()
+    state = Self.initialState(model)
   }
 
+  private enum State {
+    case mlx([MLXArray])
+    case neural(NeuralModel, NeuralModel.State)
+  }
+
+  private static func initialState(_ model: DrivingModel) -> State {
+    if let neural = model.neural { .neural(neural, NeuralModel.State()) } else { .mlx(model.initialState()) }
+  }
+
+  /// Neural Engine only: the last step's parts, in ms.
+  public var neuralTimes: (prepare: Double, predict: Double, read: Double)? { model.neural?.lastTimes }
+
   public func reset() {
-    state = model.initialState()
+    state = Self.initialState(model)
     framesSinceReset = 0
   }
 
-  /// - frame: per-frame inputs keyed by name, already shaped/typed per `model.inputs`.
+  /// - frame: per-frame inputs keyed by name, the little-endian bytes of `model.inputs`.
   /// - seq: client frame counter, if known. A gap (a frame lost on the way) just leaves a hole in
   ///   the history, like a camera frame modeld drops when a slow model can't keep up.
   public private(set) var skippedFrames = 0
 
-  public func step(_ frame: [String: MLXArray], seq: Int?, start: Bool) -> StepResult {
+  public func step(_ frame: [String: Data], seq: Int?, start: Bool) throws -> StepResult {
     if start { reset() }
     if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
     lastSeq = seq
 
-    let (out, next) = model.step(frame, state: state)
-    eval([out] + next)
-    let outputs = out.asType(.float32).asArray(Float.self)
+    let outputs: [Float], next: State
+    switch state {
+    case .neural(let neural, let queues):
+      outputs = try BigStack.run { Result { try neural.step(frame, state: queues) } }.get()
+      next = state
+    case .mlx(let arrays):
+      let feeds = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, MLXArray(frame[$0.name]!, $0.shape, dtype: DrivingModel.dtype($0.dtype))) })
+      let (out, new) = model.step(feeds, state: arrays)
+      eval([out] + new)
+      outputs = out.asType(.float32).asArray(Float.self)
+      next = .mlx(new)
+    }
 
     guard outputs.allSatisfy(\.isFinite) else {
       // A poisoned feature queue would propagate forever; start over.

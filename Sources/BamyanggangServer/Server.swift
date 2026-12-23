@@ -26,10 +26,12 @@ public enum Server {
                          onRunning: @escaping @Sendable () async -> Void = {}) async throws {
     // Keep the model wired like it would sit in a GPU's VRAM: MLX's buffers are pageable, and an
     // idle server would otherwise have its weights compressed or swapped out by the next drive.
-    let wired = WiredMemoryTicket(size: engine.residentBytes, policy: WiredSumPolicy())
-    let limit = await wired.start()
-    logger.info("wired memory limit \(limit >> 20) MB for \(engine.residentBytes >> 20) MB of model")
-    defer { Task { _ = await wired.end() } }
+    let wired = engine.residentBytes > 0 ? WiredMemoryTicket(size: engine.residentBytes, policy: WiredSumPolicy()) : nil
+    if let wired {
+      let limit = await wired.start()
+      logger.info("wired memory limit \(limit >> 20) MB for \(engine.residentBytes >> 20) MB of model")
+    }
+    defer { if let wired { Task { _ = await wired.end() } } }
 
     await engine.warmup()
     let thermals = Task { await engine.monitorThermals() }
