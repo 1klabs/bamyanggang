@@ -10,6 +10,7 @@ Usage:
 """
 import argparse
 import base64
+import io
 import json
 import pickle
 from pathlib import Path
@@ -19,6 +20,14 @@ import onnx
 from onnx import numpy_helper
 
 from safetensors_io import write_safetensors
+
+
+class SliceUnpickler(pickle.Unpickler):
+  """output_slices is a pickle inside a downloaded file: let it build slices and nothing else."""
+  def find_class(self, module, name):
+    if (module, name) == ("builtins", "slice"):
+      return slice
+    raise pickle.UnpicklingError(f"output_slices: unexpected {module}.{name}")
 
 
 def attr_value(a: onnx.AttributeProto):
@@ -70,7 +79,7 @@ def main():
     "metadata": {
       "model_checkpoint": props.get("model_checkpoint", ""),
       **({"model_name": args.name} if args.name else {}),
-      "output_slices": {k: [s.start, s.stop] for k, s in pickle.loads(base64.b64decode(props["output_slices"])).items()},
+      "output_slices": {k: [s.start, s.stop] for k, s in SliceUnpickler(io.BytesIO(base64.b64decode(props["output_slices"]))).load().items()},
     },
   }
 

@@ -11,7 +11,7 @@
 comma (modeld)                                      Mac (Bamyanggang.app)
   warp ─┬─ submit new_img + desire/tc/action_t ──HTTP──▶ POST /v2/models/driving_policy/infer
         │                                               state_* kept per sequence, next_state_* fed back
-        └─ local model (~28ms on mici)                  big model on MLX (~34ms on M5)
+        └─ local model (~28ms on mici)                  big model on MLX (~26ms on M5)
   collect (≤40ms after submit) ◀──────────────────────  outputs (18452 x fp32)
   big outputs if warm & on time, else local
 ```
@@ -37,17 +37,23 @@ The ONNX graph is executed as-is on MLX (`GraphExecutor`), traced once with `mx.
 Checked against tinygrad, i.e. what openpilot runs: outputs within ~0.15% mean abs error
 (fp16), image/desire state queues bit-exact.
 
+In the app, Settings → Model downloads and converts the models comma published and switches between them (when
+the comma isn't driving). The list is `CatalogModel.all` in `App/ModelStore.swift`; add a model there once it
+passes the reference test. By hand, or for the CLI:
+
 ```sh
-# the big model ONNX was removed from openpilot master in 6080cc6168; fetch it from LFS
-git -C <openpilot> show 6080cc6168^:openpilot/selfdrive/modeld/models/big_driving_supercombo.onnx \
-  | git -C <openpilot> lfs smudge openpilot/selfdrive/modeld/models/big_driving_supercombo.onnx > Models/big_driving_supercombo.onnx
-uv run --no-project --with onnx==1.19.0 --with numpy==2.3.3 tools/onnx2mlx.py Models/big_driving_supercombo.onnx Models/big_driving \
-  --name "Cinque Terre Model v2"
+# comma publishes the big models' ONNX at huggingface.co/commaai/openpilot_driving_models, one folder per checkpoint
+# (the end of the model_checkpoint that openpilot reports). Fairy Tale:
+curl -fL --create-dirs -o Models/fairy_tale.onnx \
+  https://huggingface.co/commaai/openpilot_driving_models/resolve/main/3f1a78e6-9a79-4d85-b796-1cd573bd5a3a/32768/big_driving_supercombo.onnx
+uv run --no-project --with onnx==1.19.0 --with numpy==2.3.3 tools/onnx2mlx.py Models/fairy_tale.onnx Models/fairy_tale \
+  --name "Fairy Tale Model"
 # optional, for the reference test (needs openpilot master's tinygrad):
-DEV=METAL PYTHONPATH=<openpilot>/tinygrad_repo python tools/make_reference.py Models/big_driving_supercombo.onnx Models/big_driving/reference.safetensors
+DEV=METAL PYTHONPATH=<openpilot>/tinygrad_repo python tools/make_reference.py Models/fairy_tale.onnx Models/fairy_tale/reference.safetensors
+TEST_RUNNER_BAMYANGGANG_MODEL_DIR=$PWD/Models/fairy_tale make test
 ```
 
-Point the app at `Models/big_driving` (Dashboard → Model → Choose…) or `make serve`.
+Point the app at `Models/fairy_tale` (Settings → Model → Use Another Folder…) or `make serve ARGS="--model Models/fairy_tale"`.
 
 ## Build & run
 
@@ -57,7 +63,7 @@ live session/latency stats, and an idle-sleep assertion while serving.
 ```sh
 xcodebuild -downloadComponent MetalToolchain   # one-time; swift build can't make MLX's metallib
 make open                     # build + launch Bamyanggang.app (or open Bamyanggang.xcodeproj in Xcode)
-make serve ARGS="--model Models/big_driving --port 9000" # headless CLI server
+make serve ARGS="--model Models/fairy_tale --port 9000" # headless CLI server
 make bench                    # synthetic 877M fp16 weight-streaming benchmark
 make test
 ```

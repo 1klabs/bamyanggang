@@ -19,6 +19,10 @@ final class ServerController {
   private(set) var state: State = .stopped
   private(set) var status = EngineStatus()
   private(set) var addresses: [LocalAddress] = []
+  /// Frames came in the last seconds: a model switch, which restarts the server, would end the drive's big model.
+  private(set) var isDriving = false
+  /// Why the last switch went back to the model before it.
+  private(set) var switchFailure: String?
   /// Requests per second, smoothed.
   private(set) var requestRate: Double = 0
   private var lastRequestCount = 0
@@ -102,35 +106,68 @@ final class ServerController {
 
   static let defaultModelPath = URL.applicationSupportDirectory.appending(path: "Bamyanggang/big_driving").path
 
-  func start() {
+  /// Serves another model, restarting the server if it is up; if that fails, it goes back to the current one.
+  func use(model path: String) {
+    guard path != modelPath, !isDriving else { return }
+    let current = modelPath, wasUp = isRunning
+    switchFailure = nil
+    modelPath = path
+    if wasUp {
+      stop()
+      start(fallback: current)
+    } else if state != .stopped {
+      start()  // it had failed, e.g. for want of a model
+    }
+  }
+
+  func start(fallback: String? = nil) {
     guard !isRunning else { return }
+    guard ModelStore.isModel(modelPath) else {
+      state = .failed("no model, download one in Settings › Model")
+      return
+    }
     state = .starting
+    engine = nil
+    status = EngineStatus()
+    // a server that was stopped keeps its port and its model's memory until its task ends
+    let previous = serverTask
     let port = port
     let modelDirectory = URL(fileURLWithPath: modelPath)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
     serverTask = Task.detached { [weak self] in
+      await previous?.value
+      // Once cancelled the state is stop()'s, or the next start()'s, to set.
+      let update = { @Sendable (change: @escaping @MainActor (ServerController) -> Void) in
+        let cancelled = Task.isCancelled
+        await MainActor.run { if !cancelled, let self { change(self) } }
+      }
       do {
+        try Task.checkCancellation()
         // ~760MB of weights; load off the main actor.
         let engine = try Engine(modelDirectory: modelDirectory)
-        await MainActor.run { self?.engine = engine }
+        await update { $0.engine = engine }
         try await Server.run(engine: engine, host: "0.0.0.0", port: port, logger: logger) {
-          await MainActor.run { self?.state = .running }
+          await update { $0.state = .running }
         }
-        await MainActor.run { self?.state = .stopped }
-      } catch is CancellationError {
-        await MainActor.run { self?.state = .stopped }
+        await update { $0.state = .stopped }
       } catch {
-        await MainActor.run { self?.state = .failed("\(error)") }
+        await update {
+          $0.state = .failed("\(error)")
+          if let fallback {
+            $0.switchFailure = "\(ModelStore.name(of: $0.modelPath)) did not start, so the model before it is back: \(error)"
+            $0.modelPath = fallback
+            $0.start()
+          }
+        }
       }
-      await MainActor.run { self?.updateSleepAssertion() }
+      await update { $0.updateSleepAssertion() }
     }
     updateSleepAssertion()
   }
 
   func stop() {
     serverTask?.cancel()
-    serverTask = nil
     state = .stopped
     updateSleepAssertion()
   }
@@ -162,6 +199,7 @@ final class ServerController {
           if snapshot != self.status { self.status = snapshot }
           self.bluetooth.value = await engine.serverStatus().compactEncoded()
         }
+        self.isDriving = self.state == .running && (self.status.lastRequest.map { Date().timeIntervalSince($0) < 5 } ?? false)
         tick += 1
         if tick % 10 == 0 { self.refreshAddresses() }  // hotspot / cable changes
       }

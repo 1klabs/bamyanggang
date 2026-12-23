@@ -4,6 +4,7 @@ import SwiftUI
 struct BamyanggangApp: App {
   @State private var server = ServerController()
   @State private var updater = Updater()
+  @State private var models = ModelStore()
 
   var body: some Scene {
     MenuBarExtra {
@@ -15,12 +16,18 @@ struct BamyanggangApp: App {
     Window("Bamyanggang", id: "dashboard") {
       DashboardView(server: server)
         .frame(minWidth: 760, idealWidth: 920, minHeight: 520, idealHeight: 560)
+        // a menu bar app (LSUIElement) that is in the Dock while the dashboard is open
+        .onAppear {
+          NSApp.setActivationPolicy(.regular)
+          NSApp.activate()
+        }
+        .onDisappear { NSApp.setActivationPolicy(.accessory) }
     }
     .windowToolbarStyle(.unified)
     .defaultLaunchBehavior(.presented)
 
     Settings {
-      SettingsView(server: server, updater: updater)
+      SettingsView(server: server, updater: updater, models: models)
     }
   }
 }

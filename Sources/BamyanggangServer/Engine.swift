@@ -5,6 +5,7 @@ import BamyanggangProtocol
 
 /// Point-in-time view of the engine for the UI.
 public struct EngineStatus: Sendable, Equatable {
+  public var modelName: String?
   public var modelCheckpoint = ""
   public var backend = ""
   public var requests = 0
@@ -88,6 +89,7 @@ public actor Engine {
       sentSlices = model.metadata.outputSlices
     }
     outputs = [TensorMetadata(name: "outputs", datatype: .fp32, shape: [1, sentRanges.reduce(0) { $0 + $1.count }])]
+    status.modelName = model.metadata.modelName
     status.modelCheckpoint = model.metadata.modelCheckpoint
     status.backend = "mlx"
   }

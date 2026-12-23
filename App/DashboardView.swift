@@ -286,7 +286,7 @@ private struct SessionInfo: View {
     VStack(alignment: .leading, spacing: 8) {
       Text("Session").font(.headline)
       LabeledContent("Client", value: server.status.lastClient ?? "—")
-      LabeledContent("Model", value: server.status.ready ? "Ready" : "Loading")
+      LabeledContent("Model", value: server.status.ready ? server.status.modelName ?? "Ready" : "Loading")
       LabeledContent("History", value: server.status.historyFrames > 0 ? "\(server.status.historyFrames.formatted()) frames" : "—")
       LabeledContent("Backend", value: "MLX \(server.device)")
       LabeledContent("Thermal") {
