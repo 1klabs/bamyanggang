@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app open install mobile phone cli serve bench test project clean
+.PHONY: app dmg open install mobile phone cli serve bench test project clean
 
 project:
 	xcodegen generate
@@ -16,6 +16,18 @@ app: project
 
 open: app
 	open $(APP)
+
+# The app `make app` built (or APP=), in a disk image as it is released. Needs dmgbuild (pip install dmgbuild).
+DMG ?= .build/dmg/Bamyanggang.dmg
+dmg:
+	mkdir -p .build/dmg $(dir $(DMG))
+	rm -f $(DMG)
+	# 1x and 2x in one Retina TIFF; sips draws an SVG at its own size, so the 2x one is made twice as large
+	sips -s format png packaging/dmg-background.svg --out .build/dmg/background.png >/dev/null
+	sed '1s/width="600" height="400"/width="1200" height="800"/' packaging/dmg-background.svg > .build/dmg/background@2x.svg
+	sips -s format png .build/dmg/background@2x.svg --out .build/dmg/background@2x.png >/dev/null
+	tiffutil -cathidpicheck .build/dmg/background.png .build/dmg/background@2x.png -out .build/dmg/background.tiff
+	dmgbuild -s packaging/dmg.py -D app=$(APP) -D background=.build/dmg/background.tiff 밤양갱 $(DMG)
 
 # /Applications/Bamyanggang.app, restarted from there
 install: app

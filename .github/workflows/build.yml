@@ -84,12 +84,13 @@ jobs:
         run: |
           mkdir -p out
           dmg="out/$NAME.dmg"
-          mkdir -p "$RUNNER_TEMP/dmg"
-          ditto .build/xcode/Build/Products/Release/Bamyanggang.app "$RUNNER_TEMP/dmg/Bamyanggang.app"
-          ln -s /Applications "$RUNNER_TEMP/dmg/Applications"
+          # dmgbuild (make dmg) writes the window's layout itself: a runner has no Finder to script.
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet dmgbuild==1.6.5
+          export PATH="$RUNNER_TEMP/dmgbuild/bin:$PATH"
           # hdiutil now and then fails with "Resource busy" while something else holds the volume it made: tried again.
           for try in 1 2 3 4 5; do
-            hdiutil create -volname 밤양갱 -srcfolder "$RUNNER_TEMP/dmg" -fs HFS+ -format UDZO "$dmg" && break
+            make dmg DMG="$dmg" && break
             [ $try = 5 ] && exit 1; sleep 10
           done
           if [ "$SIGN_IDENTITY" = "-" ] || [ -z "$NOTARY_KEY" ]; then
