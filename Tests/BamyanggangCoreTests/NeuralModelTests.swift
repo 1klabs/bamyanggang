@@ -42,3 +42,15 @@ import Testing
   try NeuralModel.check(fastest: 23)
   #expect(throws: NeuralError.self) { try NeuralModel.check(fastest: 244) }
 }
+
+/// Core ML is called with the class the Neural Engine goes by, though the frames come from a real-time thread, which has none.
+@Test func callsFromAThreadWithAClass() throws {
+  let caller = Caller()
+  BigStack.setRealtime(true)
+  defer { BigStack.setRealtime(false) }
+  let (own, inside) = try BigStack.run { Result { (qos_class_self(), try caller.run { qos_class_self() }) } }.get()
+  #expect(own == QOS_CLASS_UNSPECIFIED && inside == QOS_CLASS_USER_INTERACTIVE)
+  for i in 0..<1000 { #expect(try caller.run { i } == i) }
+  #expect(throws: NeuralError.self) { try caller.run { throw NeuralError.tooSlow(1) } }
+  #expect(try caller.run { 1 } == 1)
+}

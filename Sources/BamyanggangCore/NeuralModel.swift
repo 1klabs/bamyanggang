@@ -36,6 +36,7 @@ public final class NeuralModel {
   /// hides that, and NaN as well, and answers with something that looks fine. So the inputs are checked instead.
   private let conditionLimit: Float
   private let companion = Companion()
+  private let caller = Caller()
   /// Off only to measure what it does (`neural-bench --no-companion`).
   public var usesCompanion = true
   /// Of the last step, in ms: preparing the inputs, Core ML, reading the outputs.
@@ -115,7 +116,7 @@ public final class NeuralModel {
     }
 
     let t1 = Self.now()
-    guard let out = try model.prediction(from: input).featureValue(for: "outputs")?.multiArrayValue, out.count == Self.outputCount, out.dataType == .float16,
+    guard let out = try caller.run({ [model, input] in try model.prediction(from: input) }).featureValue(for: "outputs")?.multiArrayValue, out.count == Self.outputCount, out.dataType == .float16,
           out.strides.last == 1 else { throw NeuralError.unsupported("Core ML outputs") }
     let t2 = Self.now()
     defer { lastTimes = ((t1 - t0) * 1e3, (t2 - t1) * 1e3, (Self.now() - t2) * 1e3) }
@@ -197,6 +198,60 @@ private final class Companion {
     signal.wake.signal()
     defer { signal.state.withLock { $0.working = false } }
     return try body()
+  }
+}
+
+/// Calls Core ML on a thread of its own, to have two things that one thread can't. The Neural Engine serves requests by the quality of service class of
+/// the thread that makes them; a real-time thread has none, and its frames wait behind everything other programs ask of the engine. But only a
+/// real-time thread (`BigStack.setRealtime`) gets a core at once on a busy Mac. So this thread has the highest class, and the real-time one waits for its
+/// result by asking for a lock this one holds: macOS lends the holder of a lock the priority of whoever waits for it.
+final class Caller {
+  private final class Shared: @unchecked Sendable {
+    let go = DispatchSemaphore(value: 0)
+    /// Used in turn. The thread holds the one the next result comes with.
+    let done = [OSAllocatedUnfairLock(), OSAllocatedUnfairLock()]
+    /// nil ends the thread
+    var job: (() -> Void)?
+  }
+  private let shared = Shared()
+  private var turn = 0
+
+  init() {
+    let shared = shared, ready = DispatchSemaphore(value: 0)
+    let thread = Thread {
+      var turn = 0
+      shared.done[turn].lock()
+      ready.signal()
+      while true {
+        shared.go.wait()
+        guard let job = shared.job else { break }
+        autoreleasepool { job() }
+        shared.done[1 - turn].lock()
+        shared.done[turn].unlock()
+        turn = 1 - turn
+      }
+      shared.done[turn].unlock()
+    }
+    thread.name = "neural engine calls"
+    thread.qualityOfService = .userInteractive
+    thread.start()
+    ready.wait()
+  }
+
+  deinit {
+    shared.job = nil
+    shared.go.signal()
+  }
+
+  /// One call at a time.
+  func run<T>(_ body: @escaping () throws -> T) throws -> T {
+    var result: Result<T, Error>?
+    shared.job = { result = Result { try body() } }
+    shared.go.signal()
+    shared.done[turn].lock()
+    shared.done[turn].unlock()
+    turn = 1 - turn
+    return try result!.get()
   }
 }
 
