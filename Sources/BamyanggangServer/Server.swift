@@ -33,7 +33,7 @@ public enum Server {
     }
     defer { if let wired { Task { _ = await wired.end() } } }
 
-    await engine.warmup()
+    try await engine.warmup()
     let thermals = Task { await engine.monitorThermals() }
     defer { thermals.cancel() }
     let app = Application(

@@ -52,6 +52,26 @@ public final class NeuralModel {
     input = try MLDictionaryFeatureProvider(dictionary: ["images": images, "history": history, "condition": condition])
   }
 
+  /// Slower than this, the Neural Engine isn't what runs the model: Core ML falls back to the CPU without saying so when the engine's
+  /// compiler refuses a model, and a frame takes 240 ms then (M4), not 20.
+  public static let slowestMs = 100.0
+
+  /// Throws unless the model in `directory` runs on this Mac's Neural Engine. The first time, macOS compiles it for the chip, which takes a while.
+  public static func check(_ directory: URL) throws {
+    guard supported.contains(try GraphSpec.load(from: directory).digest) else { throw NeuralError.unsupported("not a graph the Neural Engine is set up for") }
+    let model = try NeuralModel(directory: directory), state = State()
+    let frame = ["new_img": Data(count: imageCount), "desire": Data(count: 32), "traffic_convention": Data(count: 8), "action_t": Data(count: 8)]
+    try check(fastest: (0..<5).map { _ in
+      let start = now()
+      _ = try model.step(frame, state: state)
+      return (now() - start) * 1e3
+    }.min()!)
+  }
+
+  static func check(fastest ms: Double) throws {
+    guard ms < slowestMs else { throw NeuralError.tooSlow(ms) }
+  }
+
   func step(_ frame: [String: Data], state: State) throws -> [Float] {
     usesCompanion ? try companion.during { try run(frame, state) } : try run(frame, state)
   }
@@ -123,9 +143,16 @@ public final class NeuralModel {
   }
 }
 
-enum NeuralError: Error, CustomStringConvertible {
+enum NeuralError: LocalizedError, CustomStringConvertible {
   case unsupported(String)
-  var description: String { switch self { case .unsupported(let s): s } }
+  case tooSlow(Double)
+  var description: String {
+    switch self {
+    case .unsupported(let s): s
+    case .tooSlow(let ms): "This Mac's Neural Engine doesn't take the model: Core ML runs it on the CPU, at \(Int(ms)) ms a frame, too slow to drive with."
+    }
+  }
+  var errorDescription: String? { description }
 }
 
 /// Keeps one performance core busy while a step runs. The thread that runs the step only waits for the Neural Engine, and with no

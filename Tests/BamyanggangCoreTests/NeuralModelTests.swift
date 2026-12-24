@@ -36,3 +36,9 @@ import Testing
   try FileManager.default.createDirectory(at: dir.appending(path: "neural.mlmodelc"), withIntermediateDirectories: true)
   #expect(ModelMode.isModel(dir) && ModelMode.of(dir) == .neuralEngine)
 }
+
+/// Core ML's silent fallback to the CPU is refused.
+@Test func refusesModelsOnTheCPU() throws {
+  try NeuralModel.check(fastest: 23)
+  #expect(throws: NeuralError.self) { try NeuralModel.check(fastest: 244) }
+}

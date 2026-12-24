@@ -95,14 +95,9 @@ public actor Engine {
     status.backend = model.backend
   }
 
-  /// Runs throwaway steps so MLX traces/compiles the graph before the first real request,
-  /// which would otherwise blow the client's per-frame deadline.
-  public func warmup() {
-    let session = Session(model: model)
-    let frame = Dictionary(uniqueKeysWithValues: model.inputs.map {
-      ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size))
-    })
-    for i in 0..<3 { _ = try? session.step(frame, seq: i, start: i == 0) }
+  /// Until this is done the server isn't ready.
+  public func warmup() throws {
+    try Session.warmUp(model)
     status.ready = true
   }
 

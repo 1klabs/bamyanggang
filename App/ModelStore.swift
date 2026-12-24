@@ -1,5 +1,5 @@
 import AppKit
-import CryptoKit
+import CoreML
 import Foundation
 import Observation
 import BamyanggangCore
@@ -14,6 +14,8 @@ struct CatalogModel: Identifiable, Sendable {
   let checkpoint: String
   let sha256: String
   let bytes: Int64
+  /// tools/coreml/convert.py and NeuralModel know its graph
+  var worksWithCoreML = false
 
   var url: URL {
     URL(string: "https://huggingface.co/commaai/openpilot_driving_models/resolve/main/\(checkpoint)/big_driving_supercombo.onnx")!
@@ -22,10 +24,13 @@ struct CatalogModel: Identifiable, Sendable {
   static let all: [CatalogModel] = [
     CatalogModel(id: "impala-1.2", name: "Impala Model v1.2", released: "December 16, 2026",
                  checkpoint: "0468a55e-bf03-45c9-a32e-e5d05f42b412/24576",
-                 sha256: "1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d", bytes: 764143646),
+                 sha256: "1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d", bytes: 764143646, worksWithCoreML: true),
     CatalogModel(id: "impala-1.1", name: "Impala Model v1.1", released: "December 14, 2026",
                  checkpoint: "3b61cf0d-354e-4e73-b2a1-2abb5df26500/24576",
                  sha256: "d7767e9228fd795b4221a40d35812819a9bb139917e2030064e9205d3b2572a9", bytes: 766140256),
+    CatalogModel(id: "springbock", name: "Springbock Model", released: "December 08, 2026",
+                 checkpoint: "96459b27-133d-440c-9c50-3eb0f95bcb58/32768",
+                 sha256: "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", bytes: 766137036, worksWithCoreML: true),
     CatalogModel(id: "fairy-tale-1.1", name: "Fairy Tale Model v1.1", released: "November 20, 2026",
                  checkpoint: "3f1a78e6-9a79-4d85-b796-1cd573bd5a3a/32768",
                  sha256: "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", bytes: 766137036),
@@ -50,11 +55,25 @@ struct ModelProfile: Identifiable, Codable, Hashable, Sendable {
   var quantization = Quantization.none
   /// The CatalogModel it was installed from; nil for a folder of the user's own, which is never deleted.
   var catalogID: String?
+  /// Converted to Core ML. Optional: profiles saved before v0.2.0 don't have it.
+  var usesCoreML: Bool?
+
+  /// What it was installed as; the folder has the last word (ModelStore.mode).
+  var installedAs: ModelMode { usesCoreML == true ? .neuralEngine : quantization == .int8 ? .int8 : .fp16 }
 
   var isReady: Bool { ModelStore.isModel(path) }
 }
 
 extension ModelMode {
+  /// Each way of holding a model's weights has a folder of its own: impala-1.2, impala-1.2-int8, impala-1.2-coreml.
+  var folderSuffix: String {
+    switch self {
+    case .fp16: ""
+    case .int8: "-int8"
+    case .neuralEngine: "-coreml"
+    }
+  }
+
   var label: String {
     switch self {
     case .fp16: "FP16"
@@ -88,6 +107,22 @@ final class ModelStore {
   enum Work: Equatable {
     case downloading(Double)
     case converting
+    // Core ML's
+    case installingTools
+    case convertingToCoreML
+    case preparing
+
+    var label: String {
+      switch self {
+      case .downloading: "Downloading…"
+      case .converting: "Converting…"
+      case .installingTools: "Installing the conversion tools…"
+      case .convertingToCoreML: "Converting to Core ML…"
+      case .preparing: "Preparing it for this Mac's Neural Engine…"
+      }
+    }
+
+    var canCancel: Bool { self != .converting }
   }
 
   nonisolated static let directory = URL.applicationSupportDirectory.appending(path: "Bamyanggang/models")
@@ -108,12 +143,19 @@ final class ModelStore {
   private func load(_ saved: [ModelProfile]) { profiles = saved }  // in a method, so that didSet runs
 
   /// How the profile's model runs here.
-  func mode(_ profile: ModelProfile) -> ModelMode { modes[profile.id] ?? (profile.quantization == .int8 ? .int8 : .fp16) }
+  func mode(_ profile: ModelProfile) -> ModelMode { modes[profile.id] ?? profile.installedAs }
 
   /// Unfinished installs are not saved: there is nothing to run, or to resume.
   private func save() {
     let done = profiles.filter { work[$0.id] == nil && failures[$0.id] == nil }
     UserDefaults.standard.set(try? JSONEncoder().encode(done), forKey: "modelProfiles")
+  }
+
+  /// On the volume of a folder that may not exist yet.
+  nonisolated static func freeSpace(at folder: URL) -> Int64? {
+    var url = folder
+    while !FileManager.default.fileExists(atPath: url.path), url.path != "/" { url.deleteLastPathComponent() }
+    return try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
   }
 
   nonisolated static func isModel(_ path: String) -> Bool {
@@ -122,10 +164,12 @@ final class ModelStore {
 
   func has(path: String) -> Bool { profiles.contains { $0.path == path } }
 
-  /// Each way of holding a model's weights has a folder of its own: impala-1.2, impala-1.2-int8.
-  static func folder(_ model: CatalogModel, _ quantization: Quantization, in parent: URL) -> URL {
-    parent.appending(path: quantization == .none ? model.id : "\(model.id)-\(quantization.rawValue)")
+  static func folder(_ model: CatalogModel, _ mode: ModelMode, in parent: URL) -> URL {
+    parent.appending(path: model.id + mode.folderSuffix)
   }
+
+  /// One Core ML conversion at a time: they share the tools' folder, and each takes a few GB of memory.
+  var isConvertingToCoreML: Bool { profiles.contains { $0.usesCoreML == true && work[$0.id] != nil } }
 
   /// Adds a model folder that is already converted.
   @discardableResult
@@ -142,10 +186,10 @@ final class ModelStore {
   }
 
   /// Installs a model into a folder of its own in `parent`, or uses the one already there.
-  func install(_ model: CatalogModel, in parent: URL, quantization: Quantization,
+  func install(_ model: CatalogModel, in parent: URL, as mode: ModelMode,
                then done: @escaping @MainActor (ModelProfile) -> Void) -> ModelProfile {
-    let profile = ModelProfile(name: model.name, path: Self.folder(model, quantization, in: parent).path, checkpoint: model.checkpoint,
-                               quantization: quantization, catalogID: model.id)
+    let profile = ModelProfile(name: model.name, path: Self.folder(model, mode, in: parent).path, checkpoint: model.checkpoint,
+                               quantization: mode == .int8 ? .int8 : .none, catalogID: model.id, usesCoreML: mode == .neuralEngine)
     profiles.append(profile)
     run(profile, model, then: done)
     return profile
@@ -158,19 +202,27 @@ final class ModelStore {
 
   private func run(_ profile: ModelProfile, _ model: CatalogModel, then done: @escaping @MainActor (ModelProfile) -> Void) {
     guard work[profile.id] == nil else { return }
-    let id = profile.id, place = URL(fileURLWithPath: profile.path)
+    guard profile.usesCoreML != true || !isConvertingToCoreML else {
+      failures[profile.id] = "Another model is being converted to Core ML. Try again when it is done."
+      return
+    }
+    let id = profile.id, mode = profile.installedAs, place = URL(fileURLWithPath: profile.path)
     work[id] = .downloading(0)
     failures[id] = nil
     tasks[id] = Task {
       do {
         if FileManager.default.fileExists(atPath: place.path) {
-          guard Self.holds(place, model, profile.quantization) else {
+          guard Self.holds(place, model, mode) else {
             throw ModelError("\(place.path) already exists and is not this model. Choose another location.")
           }
-        } else if profile.quantization != .none, case let original = Self.folder(model, .none, in: place.deletingLastPathComponent()),
-                  Self.holds(original, model, .none) {
-          work[id] = .converting
-          try await Task.detached { try Self.install(at: place) { try Quantization.quantize(original, to: $0) } }.value
+        } else if mode != .fp16, case let original = Self.folder(model, .fp16, in: place.deletingLastPathComponent()),
+                  Self.holds(original, model, .fp16) {
+          if mode == .neuralEngine {
+            try await Self.convertToCoreML(original, to: place) { self.work[id] = $0 }
+          } else {
+            work[id] = .converting
+            try await Task.detached { try Self.install(at: place) { try Quantization.quantize(original, to: $0) } }.value
+          }
         } else {
           let progress = DownloadProgress { fraction in
             Task { @MainActor in if case .downloading = self.work[id] { self.work[id] = .downloading(fraction) } }
@@ -180,7 +232,16 @@ final class ModelStore {
           let code = (response as? HTTPURLResponse)?.statusCode ?? 0
           guard code == 200 else { throw ModelError("Hugging Face answered \(code).") }
           work[id] = .converting
-          try await Task.detached { try Self.convert(model, profile.quantization, from: file, to: place) }.value
+          if mode == .neuralEngine {
+            let original = place.appendingPathExtension("original")
+            defer { try? FileManager.default.removeItem(at: original) }
+            try? FileManager.default.removeItem(at: original)  // of an install that was cut short
+            try await Task.detached { try Self.convert(model, .none, from: file, to: original) }.value
+            try? FileManager.default.removeItem(at: file)
+            try await Self.convertToCoreML(original, to: place) { self.work[id] = $0 }
+          } else {
+            try await Task.detached { try Self.convert(model, profile.quantization, from: file, to: place) }.value
+          }
         }
         work[id] = nil
         modes[id] = .of(place)
@@ -195,6 +256,31 @@ final class ModelStore {
       }
       tasks[id] = nil
     }
+  }
+
+  /// An fp16 folder to a Core ML one, checked to run on the Neural Engine.
+  nonisolated private static func convertToCoreML(_ original: URL, to place: URL, report: @MainActor (Work) -> Void) async throws {
+    let fm = FileManager.default, partial = place.appendingPathExtension("partial")
+    if !CoreMLTools.isInstalled {
+      await report(.installingTools)
+      try await CoreMLTools.install()
+    }
+    await report(.convertingToCoreML)
+    try? fm.removeItem(at: partial)
+    try fm.createDirectory(at: partial, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: partial) }  // moved away by then if all went well
+    let package = partial.appending(path: "neural.mlpackage")
+    try await CoreMLTools.convert(original, to: package)
+    let compiled = try await MLModel.compileModel(at: package)
+    defer { try? fm.removeItem(at: compiled) }
+    try fm.removeItem(at: package)
+    try fm.moveItem(at: compiled, to: NeuralModel.file(in: partial))
+    try fm.copyItem(at: original.appending(path: "graph.json"), to: partial.appending(path: "graph.json"))
+    try Task.checkCancellation()
+    await report(.preparing)
+    try NeuralModel.check(partial)
+    try Task.checkCancellation()
+    try fm.moveItem(at: partial, to: place)
   }
 
   func cancel(_ profile: ModelProfile) { tasks[profile.id]?.cancel() }
@@ -215,13 +301,13 @@ final class ModelStore {
     }
   }
 
-  nonisolated private static func holds(_ folder: URL, _ model: CatalogModel, _ quantization: Quantization) -> Bool {
+  nonisolated private static func holds(_ folder: URL, _ model: CatalogModel, _ mode: ModelMode) -> Bool {
     isModel(folder.path) && (try? GraphSpec.load(from: folder))?.metadata.modelCheckpoint.hasSuffix(model.checkpoint) == true
-      && (try? Quantization.of(folder)) == quantization
+      && ModelMode.of(folder) == mode
   }
 
   nonisolated private static func convert(_ model: CatalogModel, _ quantization: Quantization, from file: URL, to place: URL) throws {
-    guard try sha256(file) == model.sha256 else { throw ModelError("The download is not the expected file; nothing was installed.") }
+    guard try CoreMLTools.sha256(file) == model.sha256 else { throw ModelError("The download is not the expected file; nothing was installed.") }
     try install(at: place) { folder in
       guard quantization != .none else { return try ONNXConverter.convert(file, to: folder, name: model.name) }
       let original = folder.appending(path: "original")
@@ -245,18 +331,6 @@ final class ModelStore {
       try? fm.removeItem(at: partial)
       throw error
     }
-  }
-
-  nonisolated private static func sha256(_ file: URL) throws -> String {
-    let handle = try FileHandle(forReadingFrom: file)
-    defer { try? handle.close() }
-    var hash = SHA256()
-    while try autoreleasepool(invoking: {
-      guard let data = try handle.read(upToCount: 8 << 20), !data.isEmpty else { return false }
-      hash.update(data: data)
-      return true
-    }) {}
-    return hash.finalize().map { String(format: "%02x", $0) }.joined()
   }
 }
 

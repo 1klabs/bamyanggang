@@ -79,7 +79,10 @@ def policy(images, history, condition):
             t = kind(I[0]); w = W[I[1]].astype(t); r = mb.linear(x=val(I[0]), weight=w, bias=W[I[2]].astype(t) if len(I) > 2 and I[2] else np.zeros(len(w), t))
         elif op == 'Reshape': r = mb.reshape(x=val(I[0]), shape=ints(1))
         elif op == 'Sigmoid': r = mb.sigmoid(x=val(I[0]))
-        elif op == 'ReduceMean': r = mb.reduce_mean(x=val(I[0]), axes=ints(1), keep_dims=bool(a['keepdims']))
+        elif op == 'ReduceMean':
+            r = mb.reduce_mean(x=val(I[0]), axes=ints(1), keep_dims=bool(a['keepdims']))
+            # Springbock's point policy, as small as the layers after a last token. In half precision the M4's Neural Engine compiler refuses the whole model.
+            if r.shape == (1, 512) and not WIDE: r = mb.cast(x=r, dtype='fp32')
         elif op == 'Softmax': r = mb.softmax(x=val(I[0]), axis=-1)
         elif op == 'Where': r = mb.add(x=val(I[2]), y=np.where(W[I[0]], REAL(-4e4), REAL(0)))   # masked scores: exp of this is zero in either precision, and -inf is not safe on every unit
         elif op == 'Squeeze': r = mb.squeeze(x=val(I[0]), axes=ints(1))

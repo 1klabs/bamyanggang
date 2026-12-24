@@ -57,7 +57,7 @@ struct ModelPane: View {
     }
     .onAppear { selection = selection ?? server.profile?.id ?? models.profiles.first?.id }
     .sheet(isPresented: $adding) {
-      AddModelSheet(models: models) { selection = $0.id } ready: { useIfFirst($0) }
+      AddModelSheet(models: models, isDriving: server.isDriving) { selection = $0.id } ready: { useIfFirst($0) }
     }
     .confirmationDialog("Remove \(removing.map { "\($0.name) (\(models.mode($0).label))" } ?? "")?", isPresented: .init(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                         presenting: removing) { profile in
@@ -81,8 +81,9 @@ struct ModelPane: View {
             ProgressView(value: fraction).frame(width: 110).accessibilityLabel("Downloading")
             Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit().foregroundStyle(.secondary)
             Button("Cancel") { models.cancel(profile) }
-          case .converting:
+          case .some(let work):
             ProgressView().controlSize(.small)
+            if work.canCancel { Button("Cancel") { models.cancel(profile) } }
           case nil where models.failures[profile.id] != nil:
             Button("Try Again") { models.retry(profile) { useIfFirst($0) } }
           case nil where server.profile == profile:
@@ -129,8 +130,7 @@ struct ModelPane: View {
   }
 
   private func status(_ profile: ModelProfile) -> (text: String, color: Color) {
-    if models.work[profile.id] == .converting { return ("Converting…", .orange) }
-    if models.work[profile.id] != nil { return ("Downloading…", .orange) }
+    if let work = models.work[profile.id] { return (work.label, .orange) }
     if models.failures[profile.id] != nil { return ("Not installed", .red) }
     if !profile.isReady { return ("Its folder is gone", .red) }
     guard server.profile == profile else { return ("Not in use", .secondary) }
@@ -187,6 +187,7 @@ private struct ProfileRow: View {
 /// +: which model, where to, and how to run it.
 private struct AddModelSheet: View {
   let models: ModelStore
+  let isDriving: Bool
   let added: (ModelProfile) -> Void
   /// once it can run
   let ready: @MainActor (ModelProfile) -> Void
@@ -194,14 +195,34 @@ private struct AddModelSheet: View {
   @State private var choice: CatalogModel.ID? = CatalogModel.all.first?.id
   @State private var parent = ModelStore.directory
   @State private var quantization = Quantization.none
+  @State private var useCoreML = false
+  /// the second step, for Core ML: what it takes
+  @State private var confirming = false
   @State private var advanced = false
   @State private var failure: String?
 
   private var model: CatalogModel? { CatalogModel.all.first { $0.id == choice } }
-  private var destination: String { model.map { ModelStore.folder($0, quantization, in: parent).path } ?? parent.path }
+  private var mode: ModelMode {
+    if useCoreML, model?.worksWithCoreML == true { return .neuralEngine }
+    return quantization == .int8 ? .int8 : .fp16
+  }
+  private var destination: String { model.map { ModelStore.folder($0, mode, in: parent).path } ?? parent.path }
   private var exists: Bool { models.has(path: destination) }
 
   var body: some View {
+    Group {
+      if confirming, let model { coreMLStep(model) } else { chooseStep }
+    }
+    .padding(20)
+    .frame(width: 500)
+  }
+
+  private func install(_ model: CatalogModel) {
+    added(models.install(model, in: parent, as: mode, then: ready))
+    dismiss()
+  }
+
+  private var chooseStep: some View {
     VStack(alignment: .leading, spacing: 14) {
       Text("Which model do you want to install?").font(.headline)
       List(CatalogModel.all, selection: $choice) { model in
@@ -212,9 +233,9 @@ private struct AddModelSheet: View {
           }
           Spacer()
           Group {
-            if ModelStore.isModel(ModelStore.folder(model, quantization, in: parent).path) {
+            if ModelStore.isModel(ModelStore.folder(model, model.worksWithCoreML || mode != .neuralEngine ? mode : .fp16, in: parent).path) {
               Text("On this Mac")
-            } else if ModelStore.isModel(ModelStore.folder(model, .none, in: parent).path) {
+            } else if ModelStore.isModel(ModelStore.folder(model, .fp16, in: parent).path) {
               Text("No download needed")
             } else {
               Text(model.bytes, format: .byteCount(style: .file))
@@ -235,11 +256,20 @@ private struct AddModelSheet: View {
 
       DisclosureGroup("Advanced Options", isExpanded: $advanced) {
         VStack(alignment: .leading, spacing: 6) {
+          Toggle("Use Core ML", isOn: Binding(get: { mode == .neuralEngine }, set: { useCoreML = $0 }))
+            .toggleStyle(.switch)
+            .disabled(model?.worksWithCoreML != true)
+          Text(model?.worksWithCoreML == true
+               ? "Converts the model to run on the Neural Engine instead of the GPU: about twice as fast, at a fraction of the power. The outputs differ slightly."
+               : "Not available for this model yet. It works with \(CatalogModel.all.filter(\.worksWithCoreML).map(\.name).formatted(.list(type: .and))).")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 6)
           Picker("Quantization:", selection: $quantization) {
             ForEach(Quantization.allCases, id: \.self) { Text($0.label) }
           }
           .fixedSize()
-          Text("None runs the model as comma made it. 8-bit takes about half the space and is a few percent faster, but changes its outputs by about 1% and hasn't been tested on the road.")
+          .disabled(mode == .neuralEngine)
+          Text(mode == .neuralEngine ? "Core ML models are always 16-bit." : "None runs the model as comma made it. 8-bit takes about half the space and is a few percent faster, but changes its outputs by about 1% and hasn't been tested on the road.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -253,17 +283,65 @@ private struct AddModelSheet: View {
         Button("Use Existing Folder…", action: chooseExisting)
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-        Button("Install") {
+        Button(mode == .neuralEngine ? "Continue…" : "Install") {
           guard let model else { return }
-          added(models.install(model, in: parent, quantization: quantization, then: ready))
-          dismiss()
+          if mode == .neuralEngine { confirming = true } else { install(model) }
         }
         .keyboardShortcut(.defaultAction)
         .disabled(model == nil || exists)
       }
     }
-    .padding(20)
-    .frame(width: 500)
+  }
+
+  private var toolsDetail: String {
+    let size = CoreMLTools.bytes.formatted(.byteCount(style: .file))
+    if let version = CoreMLTools.homebrewPython?.version {
+      return "Apple's coremltools will be installed for Homebrew's Python \(version), \(size), in Bamyanggang's own folder. Homebrew's packages stay as they are."
+    }
+    return "Homebrew has no Python 3.12 or 3.13, which Apple's coremltools needs. Bamyanggang will install both in its own folder, \(size)."
+  }
+
+  /// Use this model with Core ML? What is there already, and what is still to come.
+  private func coreMLStep(_ model: CatalogModel) -> some View {
+    let hasModel = ModelStore.isModel(ModelStore.folder(model, .fp16, in: parent).path)
+    let hasTools = CoreMLTools.isInstalled
+    // the ONNX, the fp16 copy, the package and the compiled model are there together for a moment
+    let needed = model.bytes * (hasModel ? 2 : 4) + (hasTools ? 0 : 2 * CoreMLTools.bytes)
+    let free = ModelStore.freeSpace(at: parent)
+    let hasSpace = free.map { $0 > needed } ?? true
+    let blocked = isDriving ? "The comma is driving. Convert the model when it is parked."
+      : models.isConvertingToCoreML ? "Another model is being converted. Wait until it is done." : nil
+    return VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text("Convert \(model.name) to Core ML?").font(.headline)
+        Text("Usually a minute or two, plus any download. It only has to be done once.").foregroundStyle(.secondary)
+      }
+      GroupBox {
+        VStack(alignment: .leading, spacing: 10) {
+          Requirement(state: hasModel ? .met : .download, title: "Model",
+                      detail: hasModel ? "Already on this Mac" : "Will be downloaded, \(model.bytes.formatted(.byteCount(style: .file)))")
+          Divider()
+          Requirement(state: hasTools ? .met : .download, title: "Conversion tools",
+                      detail: hasTools ? "coremltools is installed" : toolsDetail)
+          Divider()
+          Requirement(state: hasSpace ? .met : .missing, title: "Free space",
+                      detail: "Needs \(needed.formatted(.byteCount(style: .file))) while converting" + (free.map { ", \($0.formatted(.byteCount(style: .file))) free" } ?? ""))
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      Text("At the end the model is tried on this Mac's Neural Engine. If it can't run there, nothing is installed.")
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if let blocked { Text(blocked).foregroundStyle(.red) }
+      HStack {
+        Button("Back") { confirming = false }
+        Spacer()
+        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(hasTools ? "Convert" : "Install Tools and Convert") { install(model) }
+          .keyboardShortcut(.defaultAction)
+          .disabled(!hasSpace || blocked != nil)
+      }
+    }
   }
 
   private func chooseFolder(_ message: String) -> URL? {
@@ -280,7 +358,7 @@ private struct AddModelSheet: View {
   }
 
   private func chooseExisting() {
-    guard let url = chooseFolder("Choose a converted model (a folder with graph.json and weights.safetensors)") else { return }
+    guard let url = chooseFolder("Choose a converted model (a folder with graph.json, and weights.safetensors or neural.mlmodelc)") else { return }
     do {
       let profile = try models.add(folder: url.path)
       added(profile)
@@ -288,6 +366,29 @@ private struct AddModelSheet: View {
       dismiss()
     } catch {
       failure = error.localizedDescription
+    }
+  }
+}
+
+/// One line of what an install needs.
+private struct Requirement: View {
+  enum State { case met, download, missing }
+  let state: State
+  let title: String
+  let detail: String
+
+  var body: some View {
+    Label {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+    } icon: {
+      switch state {
+      case .met: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).accessibilityLabel("Ready")
+      case .download: Image(systemName: "arrow.down.circle").foregroundStyle(.blue).accessibilityLabel("Will be downloaded")
+      case .missing: Image(systemName: "xmark.circle.fill").foregroundStyle(.red).accessibilityLabel("Not met")
+      }
     }
   }
 }

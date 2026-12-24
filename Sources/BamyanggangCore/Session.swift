@@ -31,6 +31,21 @@ public final class Session {
   /// Neural Engine only: the last step's parts, in ms.
   public var neuralTimes: (prepare: Double, predict: Double, read: Double)? { model.neural?.lastTimes }
 
+  /// Throwaway steps before the first real frame, which would otherwise wait for MLX to compile the graph. Throws if the model can't run,
+  /// or if a Neural Engine model turns out to run on the CPU.
+  public static func warmUp(_ model: DrivingModel) throws {
+    let session = Session(model: model)
+    let frame = Dictionary(uniqueKeysWithValues: model.inputs.map {
+      ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size))
+    })
+    let times = try (0..<3).map { i in
+      let start = DispatchTime.now().uptimeNanoseconds
+      _ = try session.step(frame, seq: i, start: i == 0)
+      return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+    }
+    if model.neural != nil { try NeuralModel.check(fastest: times.min()!) }
+  }
+
   public func reset() {
     state = Self.initialState(model)
     framesSinceReset = 0

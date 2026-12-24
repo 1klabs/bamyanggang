@@ -101,18 +101,19 @@ is fp16 through v0.1.1's MLX, or for Impala an engine that gives the same bits.
 
 ## How to use it
 
-Each model is converted once, on a Mac with Xcode. First turn comma's ONNX into `graph.json` and `weights.safetensors` as described [below](#model).
-Springbok (December 8, 2026) is `96459b27-133d-440c-9c50-3eb0f95bcb58/32768`, Impala v1.2 is `0468a55e-bf03-45c9-a32e-e5d05f42b412/24576`.
+In the app: Settings → Model → **+**, choose Impala v1.2 or Springbock, turn on Advanced Options → **Use Core ML**, and continue. It shows what is
+there and what it will download, converts the model, and tries it on this Mac's Neural Engine; a model that would run on the CPU instead isn't
+installed. It uses Homebrew's Python 3.12 or 3.13 if you have it, or downloads its own, and puts that and coremltools (both pinned) in
+`~/Library/Application Support/Bamyanggang/coreml-tools`; delete that folder to be rid of them. Xcode isn't needed. Nothing changes on the comma.
+
+By hand, from `graph.json` and `weights.safetensors` made as described [below](#model):
 
 ```sh
-mkdir -p Models/springbok-neural && cp Models/springbok/graph.json Models/springbok-neural/
-uv run --no-project --python 3.12 --with coremltools==9.0 tools/coreml/convert.py Models/springbok .build/neural.mlpackage
-xcrun coremlcompiler compile .build/neural.mlpackage Models/springbok-neural/
+mkdir -p Models/springbock-coreml && cp Models/springbock/graph.json Models/springbock-coreml/
+uv run --no-project --python 3.13 --with-requirements tools/coreml/requirements.txt tools/coreml/convert.py Models/springbock .build/neural.mlpackage
+xcrun coremlcompiler compile .build/neural.mlpackage Models/springbock-coreml/
+make serve ARGS="--model Models/springbock-coreml"
 ```
-
-Then pick `Models/springbok-neural` in the app (Settings → Model → + → Use Existing Folder…), or run
-`make serve ARGS="--model Models/springbok-neural"`. Nothing changes on the comma. The first launch takes longer, while macOS compiles the model for
-this Mac.
 
 ## What changed
 
@@ -125,9 +126,10 @@ this Mac.
 
 ## Limits
 
-- Tested on one M2 MacBook Air with one comma 3X. Speed, and what keeping a core awake gains, may differ on other chips.
+- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 25 ms. Speed, and what keeping a
+  core awake gains, may differ on other chips.
 - Only Impala v1.2 and Springbok (December 8) work. For another model, add its graph to `convert.py` and `NeuralModel.supported`.
-- The app can't convert a model itself: that needs coremltools.
+- `tools/power/power.c` reads only the GPU on an M4.
 
 ---
 

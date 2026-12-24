@@ -15,6 +15,9 @@ targets:
     sources:
       - App
       - Icons/AppIcon.icon
+      - path: tools/coreml  # what the app converts models to Core ML with
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: bamyanggang
         product: BamyanggangServer
