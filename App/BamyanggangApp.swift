@@ -47,7 +47,7 @@ private func menuBarImage(_ symbol: String) -> NSImage {
 }
 
 private struct MenuContent: View {
-  let server: ServerController
+  @Bindable var server: ServerController
   let updater: Updater
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
@@ -59,6 +59,7 @@ private struct MenuContent: View {
     }
     Divider()
     Button(server.isRunning ? "Stop Server" : "Start Server") { server.toggle() }
+    Toggle("Stay Awake with the Lid Closed", isOn: $server.staysAwakeClosed)
     Button("Open Dashboard…") {
       openWindow(id: "dashboard")
       NSApp.activate()

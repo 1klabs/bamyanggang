@@ -34,6 +34,16 @@ private struct GeneralPane: View {
   @State private var openAtLogin = SMAppService.mainApp.status == .enabled
   @State private var loginError: String?
 
+  private var lidNote: String {
+    let ends = "It ends when the server stops, when Bamyanggang quits, and at 10% battery unless frames are coming in."
+    return switch (server.staysAwakeClosed, server.isSleepDisabled) {
+    case (true, true): "In effect: closing the lid doesn't sleep this Mac now. " + ends
+    case (true, false): "Not in effect" + (server.isRunning ? " yet: macOS needs an administrator's password." : ": the server isn't running.")
+    case (false, true): "This Mac is set never to sleep, whether Bamyanggang runs or not (pmset disablesleep 1). Turning this switch on and off again ends that."
+    case (false, false): "Without it, closing the lid sleeps the Mac. macOS asks for an administrator's password, once each time Bamyanggang opens. " + ends
+    }
+  }
+
   var body: some View {
     Form {
       Section {
@@ -53,9 +63,16 @@ private struct GeneralPane: View {
       }
 
       Section {
-        Toggle("Prevent idle sleep while serving", isOn: $server.preventSleep)
+        Toggle("Prevent idle sleep while the server runs", isOn: $server.preventSleep)
+        Toggle("Stay awake with the lid closed", isOn: $server.staysAwakeClosed)
       } footer: {
-        Text("Closing the lid still sleeps a Mac on battery. Keep it open, or run it on power with an external display.")
+        Text(lidNote)
+      }
+
+      Section {
+        Toggle("Hold off macOS's photo and video analysis while serving", isOn: $server.holdsOffAnalysis)
+      } footer: {
+        Text("On the charger, a Mac that nobody uses analyzes photos and videos on the Neural Engine, and the driving model's frames come late. While frames come in, Bamyanggang tells macOS that the Mac is in use. The display stays on meanwhile.")
       }
 
       UpdatesSection(updater: updater)

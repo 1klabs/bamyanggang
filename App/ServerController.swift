@@ -47,24 +47,45 @@ final class ServerController {
   var preventSleep: Bool {
     didSet {
       UserDefaults.standard.set(preventSleep, forKey: "preventSleep")
-      updateSleepAssertion()
+      updatePower()
     }
   }
+  /// Awake with the lid closed as well, while the server is up. Turned on, it asks for an administrator's password once in this app's run.
+  var staysAwakeClosed: Bool {
+    didSet {
+      guard staysAwakeClosed != oldValue else { return }
+      UserDefaults.standard.set(staysAwakeClosed, forKey: "staysAwakeClosed")
+      updatePower()
+    }
+  }
+  /// Keeps macOS's own work off the Neural Engine while frames come (see `InUse`).
+  var holdsOffAnalysis: Bool {
+    didSet {
+      UserDefaults.standard.set(holdsOffAnalysis, forKey: "holdsOffAnalysis")
+      updatePower()
+    }
+  }
+  /// The Mac is set not to sleep at all now, by the switch above or by someone's `pmset disablesleep`.
+  private(set) var isSleepDisabled = LidHold.isSleepDisabled
 
   private var serverTask: Task<Void, Never>?
   private var pollTask: Task<Void, Never>?
   private var engine: Engine?
   private let sleepAssertion = SleepAssertion(reason: "bamyanggang is serving the driving model")
+  private let lidHold = LidHold()
+  private let inUse = InUse()
   private let bluetooth = BluetoothPublisher()
 
   init(models: ModelStore) {
     let defaults = UserDefaults.standard
-    defaults.register(defaults: ["port": 8000, "autoStart": true, "preventSleep": true])
+    defaults.register(defaults: ["port": 8000, "autoStart": true, "preventSleep": true, "holdsOffAnalysis": true])
     port = defaults.integer(forKey: "port")
     let saved = defaults.string(forKey: "modelProfile")
     profile = models.profiles.first { $0.id.uuidString == saved }
     autoStart = defaults.bool(forKey: "autoStart")
     preventSleep = defaults.bool(forKey: "preventSleep")
+    staysAwakeClosed = defaults.bool(forKey: "staysAwakeClosed")
+    holdsOffAnalysis = defaults.bool(forKey: "holdsOffAnalysis")
     // before profiles (v0.1.0) there was one folder: the setting, or a default place
     if profile == nil, let old = try? models.add(folder: defaults.string(forKey: "modelPath") ?? Self.oldModelPath) {
       defaults.removeObject(forKey: "modelPath")
@@ -174,15 +195,15 @@ final class ServerController {
           }
         }
       }
-      await update { $0.updateSleepAssertion() }
+      await update { $0.updatePower() }
     }
-    updateSleepAssertion()
+    updatePower()
   }
 
   func stop() {
     serverTask?.cancel()
     state = .stopped
-    updateSleepAssertion()
+    updatePower()
   }
 
   func refreshAddresses() {
@@ -212,14 +233,23 @@ final class ServerController {
           if snapshot != self.status { self.status = snapshot }
           self.bluetooth.value = await engine.serverStatus().compactEncoded()
         }
-        self.isDriving = self.state == .running && (self.status.lastRequest.map { Date().timeIntervalSince($0) < 5 } ?? false)
+        let driving = self.state == .running && (self.status.lastRequest.map { Date().timeIntervalSince($0) < 5 } ?? false)
         tick += 1
         if tick % 10 == 0 { self.refreshAddresses() }  // hotspot / cable changes
+        if driving != self.isDriving || tick % 10 == 0 {  // a drive begins or ends, or the charger comes or goes
+          self.isDriving = driving
+          self.updatePower()
+        }
       }
     }
   }
 
-  private func updateSleepAssertion() {
-    sleepAssertion.isHeld = preventSleep && isRunning
+  private func updatePower() {
+    let power = PowerSource.current
+    let awake = isRunning && (isDriving || !power.isLow)
+    sleepAssertion.isHeld = preventSleep && awake
+    lidHold.set(staysAwakeClosed && awake) { [weak self] in self?.staysAwakeClosed = false }
+    if holdsOffAnalysis, isDriving, power.isExternal { inUse.declare("bamyanggang is serving the driving model") } else { inUse.end() }
+    isSleepDisabled = LidHold.isSleepDisabled
   }
 }
