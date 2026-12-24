@@ -60,18 +60,19 @@ Point the app at `Models/fairy_tale` (Settings → Model → + → Use Existing 
 
 ## Neural Engine
 
-Two of the big models (Springbock, Impala v1.2) can run on the Apple Neural Engine (ANE) through Core ML instead of on the GPU. On an M2
-MacBook Air a frame takes **about 19 ms** and the whole chip draws about 4 W. The same model through MLX on the GPU, as in v0.1.1, takes 50 ms and 11 W.
+The big models since October 2026 can run on the Apple Neural Engine (ANE) through Core ML instead of on the GPU. On an M2 MacBook Air a frame takes
+**about 22 ms** and the whole chip draws about 4 W. The same model through MLX on the GPU, as in v0.1.1, takes 50 ms and 11 W.
 
 ### Results
 
-M2 MacBook Air (10-core GPU, 16 GB), one frame at a time at 20 Hz.
+M2 MacBook Air (10-core GPU, 16 GB), one frame at a time at 20 Hz. The tables here and the explanation below them are from v0.1.2, before the changes
+under [Accuracy](#accuracy), which take about 1 ms more a frame.
 
 | Springbock, one frame | Mean | P95 | Whole chip | Keeps up with 20 Hz |
 | --- | --- | --- | --- | --- |
 | GPU, MLX fp16 (v0.1.1) | 50.0 ms | 51.2 ms | 11.0 W | no |
 | Neural Engine, no core kept awake | 29.7 ms | 31.4 ms | about 3.2 W | yes |
-| **Neural Engine, as shipped** | **18.6 ms** | **19.0 ms** | **4.3 W** | yes |
+| **Neural Engine, as in v0.1.2** | **18.6 ms** | **19.0 ms** | **4.3 W** | yes |
 
 The last row was measured in the app, with frames of a real drive sent over HTTP; the others with the command line tools.
 
@@ -111,7 +112,7 @@ show the same pattern.
 | At 20 Hz; only the second row has the feature on | One frame | Time memory spent in the top two of its five clock states | Neural Engine power |
 | --- | --- | --- | --- |
 | Nothing else running | 29.7 ms | 22% | 1.4 W |
-| A performance core kept awake while computing (as shipped) | 20.5 ms | 49% | 1.4 W |
+| A performance core kept awake while computing | 20.5 ms | 49% | 1.4 W |
 | An unrelated program (`yes`) busy on a performance core | 18.8 ms | 100% | 2.6 W |
 | An unrelated program busy on an efficiency core | 29.8 ms | 23% | 1.4 W |
 
@@ -136,26 +137,50 @@ bamyanggang neural-bench --model Models/springbock-coreml
 
 ### Accuracy
 
-The Neural Engine rounds in its own way, so its outputs are not the fp16 model's bit for bit. Recorded drives were replayed through both. The reference
-is fp16 through v0.1.1's MLX, or for Impala an engine that gives the same bits.
+The Neural Engine rounds in its own way, so its outputs are not the fp16 model's bit for bit. But they are as close to exact arithmetic as those are.
+Recorded drives were replayed through both, and through the same graph in 32 bits on the CPU, which is the reference here. Springbock was compared on
+3,150 frames, Impala v1.2 on 12,722, of which 9,572 are one real drive.
 
-| Difference from fp16 (mean / max) | Springbock, 7,050 frames | Impala v1.2, 9,572 frames of a real drive |
+| Average distance from exact (99th percentile) | Springbock: GPU, v0.1.1 | Neural Engine | Impala v1.2: GPU, v0.1.1 | Neural Engine |
+| --- | --- | --- | --- | --- |
+| Lane lines up to 50 m ahead, mm | 1.5 (6.4) | **0.8** (3.7) | 2.2 (12) | 2.0 (12) |
+| Road edges up to 50 m ahead, mm | 7.7 (27) | **3.8** (21) | 13 (57) | 13 (57) |
+| Planned path after 3 s, mm | 1.8 (15) | 1.9 (17) | 1.3 (9) | 2.4 (15) |
+| Steering output (lateral acceleration), mm/s² | 0.25 (2.3) | 0.23 (2.2) | 0.31 (1.8) | 0.44 (2.5) |
+| Longitudinal acceleration output, mm/s² | 0.54 (3.2) | 0.49 (3.6) | 0.41 (2.4) | 0.43 (2.5) |
+
+With v0.1.2's conversion, Springbock's path, steering and acceleration were about twice as far off, and its lane lines and road edges 1.1 to 1.4 times.
+Three things on the Neural Engine cost far more than rounding, and `tools/coreml/convert.py` works around each:
+
+- **GELU and sigmoid are coarse tables on the Neural Engine**, off by up to 0.006 and 0.003. For GELU that is about 100 times fp16's own rounding. The
+  policy's are written out as `max(x, 0) - |x| * exp(polynomial)` instead, which is exact to rounding. The encoder keeps the built-in GELU: writing it
+  out takes 14 ms more, and its features would be 0.32% off instead of 0.35%.
+- **Attention scores are rounded to fp16 before the softmax**, which the GPU doesn't do. Impala's scores reach 971, where fp16 has steps of 0.5. The mean
+  key is subtracted from every key first. That changes no attention weight, but the scores stay around 10.
+- **What reads a single token runs on the CPU either way**, and the CPU's fp16 matrix products are rough, so those layers are in 32 bits, as in v0.1.2.
+
+This takes 1.2 ms a frame more for Springbock (20.5 to 21.7 ms at 20 Hz) and 0.8 ms for Impala.
+
+Six models were compared on the same 240 frames of a real drive. All of a model's outputs together are this far from exact, relative to their size:
+
+| | Neural Engine | GPU, MLX fp16 |
 | --- | --- | --- |
-| Steering output (lateral acceleration) | 0.0008 / 0.018 m/s² | 0.0009 / 0.010 m/s² |
-| Longitudinal acceleration output | 0.0011 / 0.015 m/s² | 0.0006 / 0.013 m/s² |
-| Planned path after 3 s | 3 mm / 9 cm | 4 mm / 4 cm |
-| Lane lines up to 50 m ahead | 4 mm / 4 cm | 10 mm / 23 cm |
+| Impala v1.2 | 0.085% | 0.093% |
+| Springbock | 0.064% | 0.091% |
+| Behavior Conditioning | 0.063% | 0.092% |
+| Warthog | 0.064% | 0.091% |
+| Flip Flop | 0.064% | 0.091% |
+| Mountain Dew | 0.065% | 0.091% |
 
-- The difference comes from rounding, not from the conversion: the same conversion in 32 bits on the CPU is within 0.13% of the fp16 model on average
-  (Impala). The fp16 reference itself is within 0.14% of ONNX Runtime (Springbock).
-- The same inputs always give the same bits, checked over 30 minutes (36,000 frames) with Impala. That run and the Impala column used a conversion from
-  before the last layers were moved to 32 bits.
+Impala, Impala v1.1, both Fairy Tales, both Light Speeds and Train Track were not run: they do the same operations as one of these, with other weights.
+
+- The same inputs always give the same bits.
 - The Neural Engine hides overflow and NaN and answers with plausible numbers. So the app checks the inputs first: any that would make the fp16
   model's outputs non-finite are answered as `non_finite` here too, and the history is reset.
 
 ### How to use it
 
-In the app: Settings → Model → **+**, choose Impala v1.2 or Springbock, turn on Advanced Options → **Use Core ML**, and continue. It shows what is
+In the app: Settings → Model → **+**, choose a model, turn on Advanced Options → **Use Core ML**, and continue. It shows what is
 there and what it will download, converts the model, and tries it on this Mac's Neural Engine; a model that would run on the CPU instead isn't
 installed. It uses Homebrew's Python 3.12 or 3.13 if you have it, or downloads its own, and puts that and coremltools (both pinned) in
 `~/Library/Application Support/Bamyanggang/coreml-tools`; delete that folder to be rid of them. Xcode isn't needed. Nothing changes on the comma.
@@ -172,8 +197,7 @@ make serve ARGS="--model Models/springbock-coreml"
 ### Where it is in the code
 
 - `Sources/BamyanggangCore/NeuralModel.swift`: runs the model, keeps the image, feature and desire history, checks the inputs, keeps a core awake
-- `tools/coreml/convert.py`: `graph.json` and weights to Core ML. The encoder's last layer and the layers that only read the last token run on the CPU
-  either way, so they are in 32 bits
+- `tools/coreml/convert.py`: `graph.json` and weights to Core ML, with the changes described under [Accuracy](#accuracy)
 - `bamyanggang neural-bench`: compares speed and output bits with the core kept awake and not
 - `tools/power/`: reads power (`power.c`) and clock states (`clocks.c`) without root
 - `App/CoreMLTools.swift`: installs coremltools and converts, for Settings → Model
@@ -182,7 +206,8 @@ make serve ARGS="--model Models/springbock-coreml"
 
 - Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 25 ms. Speed, and what keeping a
   core awake gains, may differ on other chips.
-- Only Impala v1.2 and Springbock (December 8) work. For another model, add its graph to `convert.py` and `NeuralModel.supported`.
+- A model with a new graph is refused until it is checked: that `convert.py` converts it faithfully (`--float32`), and that its queues are the ones
+  `NeuralModel` keeps. Then add its digest to `NeuralModel.supported`.
 - `tools/power/power.c` reads only the GPU on an M4.
 
 ## Build & run
