@@ -172,7 +172,8 @@ Six models were compared on the same 240 frames of a real drive. All of a model'
 | Flip Flop | 0.064% | 0.091% |
 | Mountain Dew | 0.065% | 0.091% |
 
-Impala, Impala v1.1, both Fairy Tales, both Light Speeds and Train Track were not run: they do the same operations as one of these, with other weights.
+Impala, Impala v1.1, both Fairy Tales, both Light Speeds and Train Track were run on an M4 instead, over 30 seconds of a recorded drive: steering and
+acceleration stay within 0.002 m/s² of the GPU's.
 
 - The same inputs always give the same bits.
 - The Neural Engine hides overflow and NaN and answers with plausible numbers. So the app checks the inputs first: any that would make the fp16
@@ -204,7 +205,7 @@ make serve ARGS="--model Models/springbock-coreml"
 
 ### Limits
 
-- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 25 ms. Speed, and what keeping a
+- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 26 ms. Speed, and what keeping a
   core awake gains, may differ on other chips.
 - A model with a new graph is refused until it is checked: that `convert.py` converts it faithfully (`--float32`), and that its queues are the ones
   `NeuralModel` keeps. Then add its digest to `NeuralModel.supported`.
