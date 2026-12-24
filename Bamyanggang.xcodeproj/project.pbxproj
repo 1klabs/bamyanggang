@@ -376,7 +376,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
@@ -397,7 +397,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang.mobile;
 				PRODUCT_NAME = BamyanggangMobile;
 				PROVISIONING_PROFILE_SPECIFIER = "$(MOBILE_PROFILE)";
@@ -486,7 +486,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
@@ -507,7 +507,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.1;
+				MARKETING_VERSION = 0.1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang.mobile;
 				PRODUCT_NAME = BamyanggangMobile;
 				PROVISIONING_PROFILE_SPECIFIER = "$(MOBILE_PROFILE)";

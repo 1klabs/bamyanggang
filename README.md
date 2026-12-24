@@ -2,137 +2,6 @@
   <img src="docs/banner.expanded.svg" alt="bamyanggang(밤양갱): runs openpilot's big driving model on a Mac on the same network" width="1280" />
 </p>
 
-# This branch: the big driving model on the Neural Engine
-
-Runs openpilot's big driving model (Springbok, Impala v1.2) on the Apple Neural Engine (ANE) through Core ML instead of on the GPU. On an M2
-MacBook Air a frame takes **about 19 ms** and the whole chip draws about 4 W. The same model through MLX on the GPU, as in v0.1.1, takes 50 ms and 11 W.
-
-The original README follows [below](#bamyanggang).
-
-## Results
-
-M2 MacBook Air (10-core GPU, 16 GB), one frame at a time at 20 Hz.
-
-| Springbok, one frame | Mean | P95 | Whole chip | Keeps up with 20 Hz |
-| --- | --- | --- | --- | --- |
-| GPU, MLX fp16 (v0.1.1) | 50.0 ms | 51.2 ms | 11.0 W | no |
-| Neural Engine, no core kept awake | 29.7 ms | 31.4 ms | about 3.2 W | yes |
-| **Neural Engine, this branch** | **18.6 ms** | **19.0 ms** | **4.3 W** | yes |
-
-The last row was measured in the app, with frames of a real drive sent over HTTP; the others with the command line tools.
-
-From a comma 3X connected over USB Ethernet, on real drives, as logged by the comma itself. This covers the camera warp, the transfer both ways,
-the model and parsing its outputs.
-
-| `modelExecutionTime` in the comma's log | Before keeping a core awake (Impala, 8 min) | This branch (Springbok, 27 min) |
-| --- | --- | --- |
-| Frames the big model handled | 9,572 (100%) | 32,333 (100%) |
-| Median / P95 / P99 | 46.1 / 60.0 / 64.7 ms | **35.4 / 40.2 / 43.2 ms** |
-| Camera frames missed | 3.38% | **0.12%** |
-
-It did not slow down over the 27 minutes: the Mac's part averaged 19.1 ms in the first three and 19.5 ms in the last three, with the chip at 46 °C on
-average and 55 °C at most. There are rare outliers: 7 of 1,608 seconds had a frame over 30 ms, and the slowest single frame took 223 ms.
-
-## Why it is so much faster
-
-Two things add up.
-
-### 1. The GPU has a floor (50 ms to about 30 ms)
-
-Springbok's image encoder is a ConvNeXt-XL with 349M parameters ([comma's model card](https://blog.comma.ai/1.0release-model-card/)), so nearly all of
-the work is matrix products and convolutions. Impala v1.2, which is about the same size, needs about 97 GFLOP a frame. The 10-core GPU of an M2 peaks
-at about 3.6 TFLOPS, so even perfect code could not go below 27 ms on it. The Neural Engine is a separate unit built for exactly this kind of work: it
-isn't bound by that limit, uses far less power, and leaves the GPU free.
-
-### 2. The Neural Engine slows down when the CPU sleeps (about 30 ms to 19 ms)
-
-Fed one frame right after another, it took 18 to 20 ms from the start. Fed one every 50 ms, as on a real drive, it took 29 to 30 ms. While the
-Neural Engine works, the CPU has nothing to do but wait, so its cores go to sleep, and then the clocks of the chip's shared logic and memory don't hold
-their top state. This branch **keeps one performance core awake, only while a frame is being computed** (`Companion` in `NeuralModel.swift`). The
-computation itself doesn't change: the outputs are the same bits.
-
-`tools/power/clocks.c` reads the chip's clock states directly. Each case was measured twice, in turn; these are the first values, and the second ones
-show the same pattern.
-
-| At 20 Hz; only the second row has the feature on | One frame | Time memory spent in the top two of its five clock states | Neural Engine power |
-| --- | --- | --- | --- |
-| Nothing else running | 29.7 ms | 22% | 1.4 W |
-| A performance core kept awake while computing (this branch) | 20.5 ms | 49% | 1.4 W |
-| An unrelated program (`yes`) busy on a performance core | 18.8 ms | 100% | 2.6 W |
-| An unrelated program busy on an efficiency core | 29.8 ms | 23% | 1.4 W |
-
-Any program that keeps a performance core busy makes the Neural Engine faster, even one that has nothing to do with it; an efficiency core has no effect.
-Waking the Neural Engine just before each frame was tried too and didn't help (29.2 ms). This is what the measurements show; how macOS decides on the
-clocks internally was not looked into.
-
-### Compared with our earlier Neural Engine test
-
-A test in September 2026, with a different big model, averaged 19.3 ms, so the computation itself is not faster than it was then. That test ran recorded
-video through back to back. With frames arriving one at a time, as on a drive, the same approach took 29 ms. This branch gets the back-to-back
-speed on a real drive.
-
-To see it for yourself, measure with the feature on and off in turn. It also checks that the outputs are the same bits.
-
-```sh
-bamyanggang neural-bench --model Models/springbok-neural
-# core kept awake |  mean   p50   p95   p99   max ms | outputs
-# yes             |  20.3 ...
-# no              |  29.3 ...                        | the same bits
-```
-
-## Accuracy
-
-The Neural Engine rounds in its own way, so its outputs are not the fp16 model's bit for bit. Recorded drives were replayed through both. The reference
-is fp16 through v0.1.1's MLX, or for Impala an engine that gives the same bits.
-
-| Difference from fp16 (mean / max) | Springbok, 7,050 frames | Impala v1.2, 9,572 frames of a real drive |
-| --- | --- | --- |
-| Steering output (lateral acceleration) | 0.0008 / 0.018 m/s² | 0.0009 / 0.010 m/s² |
-| Longitudinal acceleration output | 0.0011 / 0.015 m/s² | 0.0006 / 0.013 m/s² |
-| Planned path after 3 s | 3 mm / 9 cm | 4 mm / 4 cm |
-| Lane lines up to 50 m ahead | 4 mm / 4 cm | 10 mm / 23 cm |
-
-- The difference comes from rounding, not from the conversion: the same conversion in 32 bits on the CPU is within 0.13% of the fp16 model on average
-  (Impala). The fp16 reference itself is within 0.14% of ONNX Runtime (Springbok).
-- The same inputs always give the same bits, checked over 30 minutes (36,000 frames) with Impala. That run and the Impala column used a conversion from
-  before the last layers were moved to 32 bits.
-- The Neural Engine hides overflow and NaN and answers with plausible numbers. So the app checks the inputs first: any that would make the fp16
-  model's outputs non-finite are answered as `non_finite` here too, and the history is reset.
-
-## How to use it
-
-In the app: Settings → Model → **+**, choose Impala v1.2 or Springbock, turn on Advanced Options → **Use Core ML**, and continue. It shows what is
-there and what it will download, converts the model, and tries it on this Mac's Neural Engine; a model that would run on the CPU instead isn't
-installed. It uses Homebrew's Python 3.12 or 3.13 if you have it, or downloads its own, and puts that and coremltools (both pinned) in
-`~/Library/Application Support/Bamyanggang/coreml-tools`; delete that folder to be rid of them. Xcode isn't needed. Nothing changes on the comma.
-
-By hand, from `graph.json` and `weights.safetensors` made as described [below](#model):
-
-```sh
-mkdir -p Models/springbock-coreml && cp Models/springbock/graph.json Models/springbock-coreml/
-uv run --no-project --python 3.13 --with-requirements tools/coreml/requirements.txt tools/coreml/convert.py Models/springbock .build/neural.mlpackage
-xcrun coremlcompiler compile .build/neural.mlpackage Models/springbock-coreml/
-make serve ARGS="--model Models/springbock-coreml"
-```
-
-## What changed
-
-- `Sources/BamyanggangCore/NeuralModel.swift`: runs the model, keeps the image, feature and desire history, checks the inputs, keeps a core awake
-- `tools/coreml/convert.py`: `graph.json` and weights to Core ML. The encoder's last layer and the layers that only read the last token run on the CPU
-  either way, so they are in 32 bits
-- `bamyanggang neural-bench`: compares speed and output bits with the core kept awake and not
-- `tools/power/`: reads power (`power.c`) and clock states (`clocks.c`) without root
-- App: shows whether a model runs as FP16, INT8 or on the Neural Engine. Models on the GPU run as in v0.1.1
-
-## Limits
-
-- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 25 ms. Speed, and what keeping a
-  core awake gains, may differ on other chips.
-- Only Impala v1.2 and Springbok (December 8) work. For another model, add its graph to `convert.py` and `NeuralModel.supported`.
-- `tools/power/power.c` reads only the GPU on an M4.
-
----
-
 # Bamyanggang
 
 Bamyanggang (밤양갱): chestnut(밤) without the Chestnut. Runs openpilot's big driving model on a Mac on the same network
@@ -188,6 +57,133 @@ TEST_RUNNER_BAMYANGGANG_MODEL_DIR=$PWD/Models/fairy_tale make test
 ```
 
 Point the app at `Models/fairy_tale` (Settings → Model → + → Use Existing Folder…) or `make serve ARGS="--model Models/fairy_tale"`.
+
+## Neural Engine
+
+Two of the big models (Springbock, Impala v1.2) can run on the Apple Neural Engine (ANE) through Core ML instead of on the GPU. On an M2
+MacBook Air a frame takes **about 19 ms** and the whole chip draws about 4 W. The same model through MLX on the GPU, as in v0.1.1, takes 50 ms and 11 W.
+
+### Results
+
+M2 MacBook Air (10-core GPU, 16 GB), one frame at a time at 20 Hz.
+
+| Springbock, one frame | Mean | P95 | Whole chip | Keeps up with 20 Hz |
+| --- | --- | --- | --- | --- |
+| GPU, MLX fp16 (v0.1.1) | 50.0 ms | 51.2 ms | 11.0 W | no |
+| Neural Engine, no core kept awake | 29.7 ms | 31.4 ms | about 3.2 W | yes |
+| **Neural Engine, as shipped** | **18.6 ms** | **19.0 ms** | **4.3 W** | yes |
+
+The last row was measured in the app, with frames of a real drive sent over HTTP; the others with the command line tools.
+
+From a comma 3X connected over USB Ethernet, on real drives, as logged by the comma itself. This covers the camera warp, the transfer both ways,
+the model and parsing its outputs.
+
+| `modelExecutionTime` in the comma's log | Before keeping a core awake (Impala, 8 min) | Keeping it awake (Springbock, 27 min) |
+| --- | --- | --- |
+| Frames the big model handled | 9,572 (100%) | 32,333 (100%) |
+| Median / P95 / P99 | 46.1 / 60.0 / 64.7 ms | **35.4 / 40.2 / 43.2 ms** |
+| Camera frames missed | 3.38% | **0.12%** |
+
+It did not slow down over the 27 minutes: the Mac's part averaged 19.1 ms in the first three and 19.5 ms in the last three, with the chip at 46 °C on
+average and 55 °C at most. There are rare outliers: 7 of 1,608 seconds had a frame over 30 ms, and the slowest single frame took 223 ms.
+
+### Why it is so much faster
+
+Two things add up.
+
+#### 1. The GPU has a floor (50 ms to about 30 ms)
+
+Springbock's image encoder is a ConvNeXt-XL with 349M parameters ([comma's model card](https://blog.comma.ai/1.0release-model-card/)), so nearly all of
+the work is matrix products and convolutions. Impala v1.2, which is about the same size, needs about 97 GFLOP a frame. The 10-core GPU of an M2 peaks
+at about 3.6 TFLOPS, so even perfect code could not go below 27 ms on it. The Neural Engine is a separate unit built for exactly this kind of work: it
+isn't bound by that limit, uses far less power, and leaves the GPU free.
+
+#### 2. The Neural Engine slows down when the CPU sleeps (about 30 ms to 19 ms)
+
+Fed one frame right after another, it took 18 to 20 ms from the start. Fed one every 50 ms, as on a real drive, it took 29 to 30 ms. While the
+Neural Engine works, the CPU has nothing to do but wait, so its cores go to sleep, and then the clocks of the chip's shared logic and memory don't hold
+their top state. Bamyanggang **keeps one performance core awake, only while a frame is being computed** (`Companion` in `NeuralModel.swift`). The
+computation itself doesn't change: the outputs are the same bits.
+
+`tools/power/clocks.c` reads the chip's clock states directly. Each case was measured twice, in turn; these are the first values, and the second ones
+show the same pattern.
+
+| At 20 Hz; only the second row has the feature on | One frame | Time memory spent in the top two of its five clock states | Neural Engine power |
+| --- | --- | --- | --- |
+| Nothing else running | 29.7 ms | 22% | 1.4 W |
+| A performance core kept awake while computing (as shipped) | 20.5 ms | 49% | 1.4 W |
+| An unrelated program (`yes`) busy on a performance core | 18.8 ms | 100% | 2.6 W |
+| An unrelated program busy on an efficiency core | 29.8 ms | 23% | 1.4 W |
+
+Any program that keeps a performance core busy makes the Neural Engine faster, even one that has nothing to do with it; an efficiency core has no effect.
+Waking the Neural Engine just before each frame was tried too and didn't help (29.2 ms). This is what the measurements show; how macOS decides on the
+clocks internally was not looked into.
+
+#### Compared with our earlier Neural Engine test
+
+A test in September 2026, with a different big model, averaged 19.3 ms, so the computation itself is not faster than it was then. That test ran recorded
+video through back to back. With frames arriving one at a time, as on a drive, the same approach took 29 ms. Keeping a core awake gets the back-to-back
+speed on a real drive.
+
+To see it for yourself, measure with the feature on and off in turn. It also checks that the outputs are the same bits.
+
+```sh
+bamyanggang neural-bench --model Models/springbock-coreml
+# core kept awake |  mean   p50   p95   p99   max ms | outputs
+# yes             |  20.3 ...
+# no              |  29.3 ...                        | the same bits
+```
+
+### Accuracy
+
+The Neural Engine rounds in its own way, so its outputs are not the fp16 model's bit for bit. Recorded drives were replayed through both. The reference
+is fp16 through v0.1.1's MLX, or for Impala an engine that gives the same bits.
+
+| Difference from fp16 (mean / max) | Springbock, 7,050 frames | Impala v1.2, 9,572 frames of a real drive |
+| --- | --- | --- |
+| Steering output (lateral acceleration) | 0.0008 / 0.018 m/s² | 0.0009 / 0.010 m/s² |
+| Longitudinal acceleration output | 0.0011 / 0.015 m/s² | 0.0006 / 0.013 m/s² |
+| Planned path after 3 s | 3 mm / 9 cm | 4 mm / 4 cm |
+| Lane lines up to 50 m ahead | 4 mm / 4 cm | 10 mm / 23 cm |
+
+- The difference comes from rounding, not from the conversion: the same conversion in 32 bits on the CPU is within 0.13% of the fp16 model on average
+  (Impala). The fp16 reference itself is within 0.14% of ONNX Runtime (Springbock).
+- The same inputs always give the same bits, checked over 30 minutes (36,000 frames) with Impala. That run and the Impala column used a conversion from
+  before the last layers were moved to 32 bits.
+- The Neural Engine hides overflow and NaN and answers with plausible numbers. So the app checks the inputs first: any that would make the fp16
+  model's outputs non-finite are answered as `non_finite` here too, and the history is reset.
+
+### How to use it
+
+In the app: Settings → Model → **+**, choose Impala v1.2 or Springbock, turn on Advanced Options → **Use Core ML**, and continue. It shows what is
+there and what it will download, converts the model, and tries it on this Mac's Neural Engine; a model that would run on the CPU instead isn't
+installed. It uses Homebrew's Python 3.12 or 3.13 if you have it, or downloads its own, and puts that and coremltools (both pinned) in
+`~/Library/Application Support/Bamyanggang/coreml-tools`; delete that folder to be rid of them. Xcode isn't needed. Nothing changes on the comma.
+
+By hand, from `graph.json` and `weights.safetensors` made as described [above](#model):
+
+```sh
+mkdir -p Models/springbock-coreml && cp Models/springbock/graph.json Models/springbock-coreml/
+uv run --no-project --python 3.13 --with-requirements tools/coreml/requirements.txt tools/coreml/convert.py Models/springbock .build/neural.mlpackage
+xcrun coremlcompiler compile .build/neural.mlpackage Models/springbock-coreml/
+make serve ARGS="--model Models/springbock-coreml"
+```
+
+### Where it is in the code
+
+- `Sources/BamyanggangCore/NeuralModel.swift`: runs the model, keeps the image, feature and desire history, checks the inputs, keeps a core awake
+- `tools/coreml/convert.py`: `graph.json` and weights to Core ML. The encoder's last layer and the layers that only read the last token run on the CPU
+  either way, so they are in 32 bits
+- `bamyanggang neural-bench`: compares speed and output bits with the core kept awake and not
+- `tools/power/`: reads power (`power.c`) and clock states (`clocks.c`) without root
+- `App/CoreMLTools.swift`: installs coremltools and converts, for Settings → Model
+
+### Limits
+
+- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 25 ms. Speed, and what keeping a
+  core awake gains, may differ on other chips.
+- Only Impala v1.2 and Springbock (December 8) work. For another model, add its graph to `convert.py` and `NeuralModel.supported`.
+- `tools/power/power.c` reads only the GPU on an M4.
 
 ## Build & run
 
