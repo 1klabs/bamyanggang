@@ -288,7 +288,7 @@ private struct SessionInfo: View {
       LabeledContent("Client", value: server.status.lastClient ?? "—")
       LabeledContent("Model", value: server.status.ready ? server.status.modelName ?? "Ready" : "Loading")
       LabeledContent("History", value: server.status.historyFrames > 0 ? "\(server.status.historyFrames.formatted()) frames" : "—")
-      LabeledContent("Backend", value: "MLX \(server.device)")
+      LabeledContent("Backend", value: backend)
       LabeledContent("Thermal") {
         Text(thermalSummary)
           .foregroundStyle(server.status.recentThermal.last?.pressure.color ?? .primary)
@@ -301,6 +301,15 @@ private struct SessionInfo: View {
       }
     }
     .font(.callout)
+  }
+
+  /// What runs the model; not known until it is loaded.
+  private var backend: String {
+    switch server.status.backend {
+    case "": "—"
+    case "coreml": "Core ML, Neural Engine"
+    default: "MLX \(server.device)"
+    }
   }
 
   /// e.g. "Nominal · 72 °C max" / "Moderate since 12m into a drive, at 98 °C"

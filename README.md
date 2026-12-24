@@ -135,6 +135,30 @@ bamyanggang neural-bench --model Models/springbock-coreml
 # no              |  29.3 ...                        | the same bits
 ```
 
+### Other programs on the Neural Engine
+
+macOS uses the Neural Engine too. On a drive with v0.1.3, the Mac closed and on a charger, a frame about once a second suddenly took 157 ms, for 41
+seconds, and the comma reported a lagging model. macOS's log shows what it was: when a Mac is on external power and nobody has used it for five minutes,
+`mediaanalysisd` analyzes the photos and videos on it, on the Neural Engine, in jobs of over 100 ms. Since v0.1.4 that doesn't hold up a frame:
+
+- **Frames go first.** The Neural Engine serves requests by the quality of service class of the thread that makes them. The thread that ran the model was
+  a real-time one, which gets a CPU core at once on a busy Mac but has no such class, so its frames waited in line with everyone else's work. Now a thread
+  of the highest class makes the request, and the real-time one waits for a lock which that thread holds: macOS lends the holder of a lock the priority of
+  whoever waits for it (`Caller` in `NeuralModel.swift`).
+- **The analysis doesn't start.** On external power, while frames come in, the app tells macOS that the Mac is in use; the analysis then doesn't begin,
+  and one that runs is suspended. With the lid closed on a charger, macOS's log shows it waiting for that reason (`deviceActivity == 1`) for the twelve
+  minutes that frames came, and starting seconds after they stopped. This keeps the display on. Settings → General turns it off.
+
+Both versions as servers on the M2, one at a time in turns, with frames of a real drive sent over HTTP at 20 Hz (400 to 600 a cell):
+
+| Round trip, with this going on beside it | v0.1.3: median, P99, over 50 ms | v0.1.4 |
+| --- | --- | --- |
+| Nothing | 22.1 ms, 25.7 ms, 0% | 21.5 ms, 24.8 ms, 0% |
+| A 150 ms job on the Neural Engine once a second | 21.2 ms, 200.5 ms, 4.5% | 22.6 ms, **36.8 ms, 0.3%** |
+| That, and 8 busy programs on the CPU | 23.1 ms, 219.6 ms, 4.8% | 23.7 ms, **34.9 ms, 0.2%** |
+
+The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. v0.1.4 has not been driven with yet.
+
 ### Accuracy
 
 The Neural Engine rounds in its own way, so its outputs are not the fp16 model's bit for bit. But they are as close to exact arithmetic as those are.
@@ -214,7 +238,9 @@ make serve ARGS="--model Models/springbock-coreml"
 ## Build & run
 
 Mac app (menu bar + dashboard): start/stop, port, LAN addresses to type into the comma,
-live session/latency stats, and an idle-sleep assertion while serving.
+live session/latency stats, and an idle-sleep assertion while the server runs. **Stay Awake with the Lid Closed**, in its menu and in Settings → General, keeps
+a closed Mac awake too. macOS lets only an administrator do that, so it asks for a password once each time the app opens (`LidHold` in
+`App/SleepAssertion.swift`). It ends when the server stops or the app quits, and at 10% battery unless frames are coming in.
 
 ```sh
 xcodebuild -downloadComponent MetalToolchain   # one-time; swift build can't make MLX's metallib
