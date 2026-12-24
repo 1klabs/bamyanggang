@@ -3,15 +3,22 @@ import CryptoKit
 import Foundation
 import os
 
-/// Impala or Springbock on the Neural Engine, through a Core ML model made by tools/coreml/convert.py: a folder with `graph.json` and
-/// `neural.mlmodelc`. Everything but the queues is in that model. It leaves the GPU alone and draws far less power than it, but
-/// rounds in its own way: outputs are close to the graph's (about 0.5% on average), not the same bits.
+/// A big model on the Neural Engine, through a Core ML model made by tools/coreml/convert.py: a folder with `graph.json` and
+/// `neural.mlmodelc`. Everything but the queues is in that model. It leaves the GPU alone and draws far less power than it, and
+/// rounds in its own way: outputs are as close to exact arithmetic as the GPU's, but not the same bits.
 public final class NeuralModel {
   public static func file(in directory: URL) -> URL { directory.appending(path: "neural.mlmodelc") }
   public static func exists(in directory: URL) -> Bool { FileManager.default.fileExists(atPath: file(in: directory).path) }
 
-  /// The graphs whose queues `step` keeps, read the way it reads them: Impala v1.2, and Springbock (December 8, 2026).
-  static let supported: Set<String> = ["4f9c7c4b6c9bf5eefe2f52baec4b0d93582a90127d6e48f9392c2de99cfca24b", "e2b783ecc4c2b693de0a55b14b10c9d4805e9626c5901348cd965a36a8e248f8"]
+  /// The graphs whose queues `step` keeps, read the way it reads them.
+  static let supported: Set<String> = [
+    "4f9c7c4b6c9bf5eefe2f52baec4b0d93582a90127d6e48f9392c2de99cfca24b",  // Impala v1.2
+    "e2b783ecc4c2b693de0a55b14b10c9d4805e9626c5901348cd965a36a8e248f8",  // Impala, Impala v1.1, Springbock, Warthog, Fairy Tale, Fairy Tale v1.1
+    "3afc6489ba52c5e30d20310c4a3d707c0752c5f1738a46a9d35e79b57f397ecb",  // Behavior Conditioning
+    "1a08415f3a4787da99ed59e490bf8f8e25094eccf2f96bdae65f023d5b2c6a71",  // Light Speed 2, Flip Flop
+    "57cae038ba742bae3115c40bd2b4341a6f1f3bd1c1c52ee210d3c2acac9d08e0",  // Light Speed, Train Track
+    "bac6b30b5f575f97f535eb10261e86528f5144806e478cbebb00f92fb12cf857",  // Mountain Dew: the same but for the name of one weight
+  ]
 
   /// What a session carries between frames, kept as the model takes it.
   final class State {

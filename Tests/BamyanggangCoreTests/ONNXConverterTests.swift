@@ -14,14 +14,14 @@ private func field(_ n: Int, _ s: String) -> Data { field(n, Data(s.utf8)) }
 /// {"plan": slice(0, 4, None), "pad": slice(-2, None, None)}, from pickle.dumps, with base64's line break
 private let slices = "gASVPQAAAAAAAAB9lCiMBHBsYW6UjAhidWlsdGluc5SMBXNsaWNllJOUSwBLBE6HlFKUjANwYWSUaARK/v///05Oh5RSlHUu\n"
 
-private func model(op: String = "Add", raw: Data = Data([0, 0x3c, 0, 0x40]), slices: String = slices) -> Data {
+private func model(op: String = "Add", raw: Data = Data([0, 0x3c, 0, 0x40]), slices: String = slices, extraInput: String? = nil) -> Data {
   let shape = field(2, field(1, field(1, 1)) + field(1, field(1, 2)))
-  let info = { (name: String) in field(1, name) + field(2, field(1, field(1, 10) + shape)) }
+  let info = { (name: String, type: Int) in field(1, name) + field(2, field(1, field(1, type) + shape)) }
   let attrs = field(5, field(1, "axis") + field(3, -1) + field(20, 2)) + field(5, field(1, "pads") + field(8, 1) + field(8, 300) + field(20, 7))
     + field(5, field(1, "epsilon") + varint(2 << 3 | 5) + withUnsafeBytes(of: Float(0.5).bitPattern.littleEndian) { Data($0) } + field(20, 1))
   let node = field(1, "x") + field(1, "w") + field(2, "outputs") + field(4, op) + attrs
   let tensor = field(1, 1) + field(1, 2) + field(2, 10) + field(8, "w") + field(9, raw)
-  let graph = field(1, node) + field(5, tensor) + field(11, info("x")) + field(12, info("outputs"))
+  let graph = field(1, node) + field(5, tensor) + field(11, info("x", 10)) + (extraInput.map { field(11, info($0, 1)) } ?? Data()) + field(12, info("outputs", 10))
   return field(7, graph) + field(14, field(1, "output_slices") + field(2, slices)) + field(14, field(1, "model_checkpoint") + field(2, "a/1"))
 }
 
@@ -45,6 +45,16 @@ private func convert(_ onnx: Data) throws -> URL {
   #expect(node.int("axis") == -1 && node.ints("pads") == [1, 300] && node.float("epsilon") == 0.5)
   let weights = try Data(contentsOf: dir.appending(path: "weights.safetensors"))
   #expect(weights.suffix(4) == Data([0, 0x3c, 0, 0x40]))
+}
+
+/// openpilot always sets behavior_cond to 1 and the device doesn't send it: it is no input of the converted model.
+@Test func foldsConstantInputs() throws {
+  let dir = try convert(model(extraInput: "behavior_cond"))
+  defer { try? FileManager.default.removeItem(at: dir) }
+  #expect(try GraphSpec.load(from: dir).inputs.map(\.name) == ["x"])
+  let weights = try Data(contentsOf: dir.appending(path: "weights.safetensors"))
+  #expect(weights.suffix(8) == Data([0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f]))
+  #expect(String(decoding: weights, as: UTF8.self).contains("behavior_cond"))
 }
 
 @Test func refusesBadONNX() {

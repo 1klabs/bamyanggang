@@ -27,19 +27,40 @@ struct CatalogModel: Identifiable, Sendable {
                  sha256: "1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d", bytes: 764143646, worksWithCoreML: true),
     CatalogModel(id: "impala-1.1", name: "Impala Model v1.1", released: "December 14, 2026",
                  checkpoint: "3b61cf0d-354e-4e73-b2a1-2abb5df26500/24576",
-                 sha256: "d7767e9228fd795b4221a40d35812819a9bb139917e2030064e9205d3b2572a9", bytes: 766140256),
+                 sha256: "d7767e9228fd795b4221a40d35812819a9bb139917e2030064e9205d3b2572a9", bytes: 766140256, worksWithCoreML: true),
+    CatalogModel(id: "impala", name: "Impala Model", released: "December 08, 2026",
+                 checkpoint: "c5a2b4de-7dd6-407d-bb01-051c67e1716e/24576",
+                 sha256: "4372a461bf5f28e4b85d9e9c9606f7c4d20430e195e4bba87b3db7d76c1f776d", bytes: 766137036, worksWithCoreML: true),
     CatalogModel(id: "springbock", name: "Springbock Model", released: "December 08, 2026",
                  checkpoint: "96459b27-133d-440c-9c50-3eb0f95bcb58/32768",
                  sha256: "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", bytes: 766137036, worksWithCoreML: true),
+    CatalogModel(id: "behavior-conditioning", name: "Behavior Conditioning Model", released: "December 08, 2026",
+                 checkpoint: "2830994e-d7c2-4b46-83df-48d01d2efcd3/24576",
+                 sha256: "ef60867c007aae2da342f84fb5689e2801a1ff9affacecb32acd9f0a89614332", bytes: 767337190, worksWithCoreML: true),
+    CatalogModel(id: "warthog", name: "Warthog Model", released: "December 02, 2026",
+                 checkpoint: "f835f455-7196-4230-b07e-b2108db6ffb5/24576",
+                 sha256: "4eca9a8288968bf0a7d2e0d783b2d4cf02438ed189b06d25380872f06ec7c772", bytes: 766224136, worksWithCoreML: true),
     CatalogModel(id: "fairy-tale-1.1", name: "Fairy Tale Model v1.1", released: "November 20, 2026",
                  checkpoint: "3f1a78e6-9a79-4d85-b796-1cd573bd5a3a/32768",
-                 sha256: "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", bytes: 766137036),
+                 sha256: "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", bytes: 766137036, worksWithCoreML: true),
+    CatalogModel(id: "fairy-tale", name: "Fairy Tale Model", released: "November 18, 2026",
+                 checkpoint: "e0623b24-06b0-46e7-9f2b-79d38cfea203/32768",
+                 sha256: "bc125a9af33033ded89ac1886e27dbbe296da285275b2eb8fc0b5edb35b56c41", bytes: 766137036, worksWithCoreML: true),
+    CatalogModel(id: "light-speed-2", name: "Light Speed 2", released: "November 04, 2026",
+                 checkpoint: "ea2f516f-f758-42be-a245-913bb818a64f/32768",
+                 sha256: "909a140019050a9d7f00db22dd4f4085928d2af9474a82244672ddab964f95a8", bytes: 768749892, worksWithCoreML: true),
+    CatalogModel(id: "light-speed", name: "Light Speed Model", released: "October 29, 2026",
+                 checkpoint: "f22b8b34-0983-4185-a453-a87b73798d61/16384",
+                 sha256: "6274eb4a3f3eb7ad1ab341d222bbba2ba709b06645dbbd15ac4971d6cb22ab21", bytes: 792305602, worksWithCoreML: true),
     CatalogModel(id: "flip-flop", name: "Flip Flop Model", released: "October 23, 2026",
                  checkpoint: "1365126a-e71e-4778-be00-8ab92dc82c09/12864",
-                 sha256: "35976b11be3904eb78e32f7dc55a6abf8e9433ac5aa391a1998f1e9ce001b199", bytes: 768750198),
+                 sha256: "35976b11be3904eb78e32f7dc55a6abf8e9433ac5aa391a1998f1e9ce001b199", bytes: 768750198, worksWithCoreML: true),
+    CatalogModel(id: "train-track", name: "Train Track Model", released: "October 16, 2026",
+                 checkpoint: "6b5b705f-4a05-4f30-9c37-9c51b8dc5ffc/12800",
+                 sha256: "ceb38c593005b3338aee4ca057d5ad9ee64c58f8fdba0b41641a9d4cc6c36e36", bytes: 792467570, worksWithCoreML: true),
     CatalogModel(id: "mountain-dew", name: "Mountain Dew Model", released: "October 10, 2026",
                  checkpoint: "8d736683-fed4-4e48-96fd-eae5d9d5bc56/12864",
-                 sha256: "87fe86ca0813c099efddf9173ba503be2e40ea4c5362c36812a44141f4cb07d4", bytes: 792430559),
+                 sha256: "87fe86ca0813c099efddf9173ba503be2e40ea4c5362c36812a44141f4cb07d4", bytes: 792430559, worksWithCoreML: true),
     CatalogModel(id: "cinque-terre-2", name: "Cinque Terre Model v2", released: "September 08, 2026",
                  checkpoint: "1a421175-db71-4e3d-9d62-e2166421b02b/12864",
                  sha256: "c7b300083b8dd6ce17545ef52edb6b577e3a805e6372f9f9343090604690242f", bytes: 766320181),
@@ -86,7 +107,7 @@ extension ModelMode {
     switch self {
     case .fp16: "The model as comma made it, on the GPU."
     case .int8: "8-bit weights on the GPU, about half the size. The outputs differ slightly from FP16's."
-    case .neuralEngine: "Runs beside the GPU, at a fraction of its power. The outputs differ slightly from FP16's. About 19 ms a frame on an M2."
+    case .neuralEngine: "Runs beside the GPU, at a fraction of its power. The outputs are not the same bits as FP16's, but about as exact. About 22 ms a frame on an M2."
     }
   }
 }

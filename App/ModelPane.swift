@@ -260,8 +260,8 @@ private struct AddModelSheet: View {
             .toggleStyle(.switch)
             .disabled(model?.worksWithCoreML != true)
           Text(model?.worksWithCoreML == true
-               ? "Converts the model to run on the Neural Engine instead of the GPU: about twice as fast, at a fraction of the power. The outputs differ slightly."
-               : "Not available for this model yet. It works with \(CatalogModel.all.filter(\.worksWithCoreML).map(\.name).formatted(.list(type: .and))).")
+               ? "Converts the model to run on the Neural Engine instead of the GPU: about twice as fast, at a fraction of the power. The outputs are not the same bits as on the GPU, but about as exact."
+               : "Not available for this model yet.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 6)
           Picker("Quantization:", selection: $quantization) {

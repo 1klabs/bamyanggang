@@ -25,6 +25,8 @@ args = p.parse_args()
 
 runner = OnnxRunner(args.onnx)
 rng = np.random.default_rng(0)
+# openpilot always gives it 1, and onnx2mlx.py makes it a weight
+fixed = {k: np.ones(v.shape, dtype=np.float32) for k, v in runner.graph_inputs.items() if k == "behavior_cond"}
 state = {k: np.zeros(v.shape, dtype=_to_np(v.dtype)) for k, v in runner.graph_inputs.items() if k.startswith("state_")}
 saved = {}
 for step in range(args.steps):
@@ -34,7 +36,7 @@ for step in range(args.steps):
     "traffic_convention": np.array([[1, 0]], dtype=np.float32),
     "action_t": rng.uniform(0.1, 0.5, (1, 2)).astype(np.float32),
   }
-  outs = runner({k: Tensor(v) for k, v in (inputs | state).items()})
+  outs = runner({k: Tensor(v) for k, v in (inputs | fixed | state).items()})
   outs = {k: v.numpy() for k, v in outs.items()}
   for k, v in inputs.items():
     saved[f"{step}.in.{k}"] = v

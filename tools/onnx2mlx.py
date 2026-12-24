@@ -21,6 +21,9 @@ from onnx import numpy_helper
 
 from safetensors_io import write_safetensors
 
+# Inputs openpilot always gives the same value (modeld.py) and the device doesn't send. They become weights.
+CONSTANTS = {"behavior_cond": 1.0}
+
 
 class SliceUnpickler(pickle.Unpickler):
   """output_slices is a pickle inside a downloaded file: let it build slices and nothing else."""
@@ -67,6 +70,10 @@ def main():
     nodes.append({"op": n.op_type, "domain": n.domain, "name": n.name or f"node_{i}",
                   "inputs": list(n.input), "outputs": list(n.output),
                   "attrs": {a.name: attr_value(a) for a in n.attribute}})
+
+  for v in g.input:
+    if v.name in CONSTANTS:
+      weights[v.name] = np.full(value_info(v)["shape"], CONSTANTS[v.name], np.float32)
 
   initializer_names = set(weights)
   graph = {

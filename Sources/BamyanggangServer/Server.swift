@@ -49,7 +49,7 @@ public enum Server {
     let router = Router(context: BamyanggangContext.self)
 
     router.get("/v2") { _, _ in
-      try json(ServerMetadataResponse(name: "bamyanggang", version: "0.1.2", extensions: OpenInference.extensions))
+      try json(ServerMetadataResponse(name: "bamyanggang", version: "0.1.3", extensions: OpenInference.extensions))
     }
     router.get("/v2/health/live") { _, _ in HTTPResponse.Status.ok }
     router.get(RouterPath(ServerStatus.path)) { _, _ in try json(await engine.serverStatus()) }

@@ -8,6 +8,9 @@ public enum ONNXConverter {
     init(_ message: String) { errorDescription = "Not a driving model this can convert: \(message)" }
   }
 
+  /// Inputs openpilot always gives the same value (modeld.py) and the device doesn't send. They become weights.
+  static let constants: [String: Float] = ["behavior_cond": 1]
+
   /// Writes the converted model into `directory`, which must exist. The weights are copied from the mapped file.
   public static func convert(_ onnx: URL, to directory: URL, name: String) throws {
     let file = try Data(contentsOf: onnx, options: .alwaysMapped)
@@ -37,6 +40,7 @@ public enum ONNXConverter {
       }
     }
     if let bad = nodes.first(where: { !GraphExecutor.supportedOps.contains($0.op) }) { throw GraphError.unsupportedOp(bad.op) }
+    for input in inputs { if let value = constants[input.name] { tensors.append(try Tensor(input, filledWith: value)) } }
     let weights = Set(tensors.map(\.name))
     let spec = GraphSpec(
       format: "bamyanggang-graph/1", inputs: inputs.filter { !weights.contains($0.name) }, outputs: outputs, nodes: nodes,
@@ -82,6 +86,12 @@ public enum ONNXConverter {
         throw Failure("tensor \(name) has no raw data of its size")
       }
       (self.name, self.shape, self.type, data) = (name, shape, element, raw)
+    }
+
+    init(_ input: TensorSpec, filledWith value: Float) throws {
+      guard input.dtype == "float32" else { throw Failure("input \(input.name) is \(input.dtype)") }
+      let one = withUnsafeBytes(of: value.bitPattern.littleEndian) { Data($0) }
+      (name, shape, type, data) = (input.name, input.shape, try ElementType(1), Data((0..<input.shape.reduce(1, *)).map { _ in one }.joined()))
     }
   }
 

@@ -5,7 +5,7 @@ import MLX
 /// previous step's `next_state_X` outputs; everything else comes from the client.
 ///
 /// The folder decides how it runs: the ONNX graph through MLX on the GPU (`graph.json` + `weights.safetensors`, any model), or `NeuralModel`
-/// on the Neural Engine (`graph.json` + `neural.mlmodelc`, Impala v1.2 and Springbock).
+/// on the Neural Engine (`graph.json` + `neural.mlmodelc`).
 public final class DrivingModel {
   public let inputs: [TensorSpec]          // per-frame inputs (no state)
   public let states: [TensorSpec]          // state_* inputs
