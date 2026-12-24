@@ -323,8 +323,10 @@ final class ModelStore {
   }
 
   nonisolated private static func holds(_ folder: URL, _ model: CatalogModel, _ mode: ModelMode) -> Bool {
-    isModel(folder.path) && (try? GraphSpec.load(from: folder))?.metadata.modelCheckpoint.hasSuffix(model.checkpoint) == true
-      && ModelMode.of(folder) == mode
+    guard isModel(folder.path), ModelMode.of(folder) == mode,
+          let checkpoint = (try? GraphSpec.load(from: folder))?.metadata.modelCheckpoint else { return false }
+    // Light Speed 2's file leaves out the step after the last slash.
+    return checkpoint.hasSuffix(model.checkpoint) || checkpoint.hasSuffix(model.checkpoint.split(separator: "/")[0])
   }
 
   nonisolated private static func convert(_ model: CatalogModel, _ quantization: Quantization, from file: URL, to place: URL) throws {
