@@ -18,6 +18,8 @@ public struct EngineStatus: Sendable, Equatable {
   public var sequenceId: Int?
   /// loaded and warmed up (graph compiled), set before the server listens
   public var ready = false
+  /// a comma has connected, and its first frame is still to come (see `Engine.standBy`)
+  public var isStandingBy = false
   public var historyFrames = 0
   public var inferP50Ms: Double?
   public var inferP99Ms: Double?
@@ -53,8 +55,13 @@ public actor Engine {
   /// when the comma's current unbroken stream of frames began
   private var servingSince: UInt64?
   private var lastFrame: UInt64 = 0
-  /// inference times since the last thermal reading
-  private var sinceThermal: [Double] = []
+  private var standingBy: Task<Void, Never>?
+  private var readyAsked: (client: String?, at: UInt64)?
+  /// macOS lets go of the model between 5 and 15 s after its last step (M2). A frame that arrives during one of these waits for it, 30 ms at most: one in 35 does.
+  private static let standByStep = Duration.seconds(1), standByFor = Duration.seconds(120)
+  /// the frames since the last thermal reading, in ms: the model's step, and from their first bytes until all of them was there and until the answer was ready
+  private var sinceThermal: [(step: Double, arrive: Double, server: Double)] = []
+  private var standBySteps: [Double] = []
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
@@ -101,6 +108,46 @@ public actor Engine {
     status.ready = true
   }
 
+  func recordReady(client: String?) {
+    readyAsked = (client, DispatchTime.now().uptimeNanoseconds)
+  }
+
+  /// When a drive begins, modeld asks whether the server is ready and then for the model. Its settings only ask for the model, every few seconds, and what
+  /// watches a server only whether it is ready.
+  func standByIfReadyWasAsked(client: String?) {
+    guard let asked = readyAsked, asked.client == client, DispatchTime.now().uptimeNanoseconds - asked.at < 10_000_000_000 else { return }
+    readyAsked = nil
+    standBy()
+  }
+
+  /// Steps on zeros until the first frame comes, for `standByFor` at most. The comma sends that one up to 24 s after it connected. By then macOS has let go of
+  /// a Neural Engine model's memory, and the first step waited until it was back: 48 to 64 ms in drives with an M2, 80 to 434 with an M1 (8 GB). The comma
+  /// waits 100 ms for an answer. Then its own small model drives, and it takes the big one back only after more than 6 s in which every answer came before the
+  /// next frame.
+  private func standBy() {
+    guard model.neural != nil else { return }  // MLX's memory stays wired
+    standingBy?.cancel()
+    status.isStandingBy = true
+    standingBy = Task {  // on this actor, so never at the same time as a frame
+      let session = Session(model: model), until = ContinuousClock.now + Self.standByFor
+      while !Task.isCancelled, ContinuousClock.now < until {
+        let start = DispatchTime.now().uptimeNanoseconds
+        if start - lastFrame > 1_000_000_000 {  // someone else's frames keep the model as well, and shouldn't wait
+          do { try session.stepBlank() } catch { break }
+          standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+        }
+        try? await Task.sleep(for: Self.standByStep)
+      }
+      if !Task.isCancelled { status.isStandingBy = false }
+    }
+  }
+
+  func endStandBy() {
+    standingBy?.cancel()
+    standingBy = nil
+    status.isStandingBy = false
+  }
+
   public func snapshot() -> EngineStatus {
     var s = status
     s.recentLatencyMs = Array(latencies.suffix(120))
@@ -136,12 +183,16 @@ public actor Engine {
       status.thermalEvents = Array(status.thermalEvents.suffix(Self.thermalEventsKept))
     }
     status.recentThermal = Array((status.recentThermal + [reading]).suffix(Self.thermalWindow))
-    let frames = sinceThermal
+    let frames = sinceThermal, steps = standBySteps
     sinceThermal.removeAll(keepingCapacity: true)
-    guard !frames.isEmpty || changed || reading.pressure.isThrottling else { return nil }
+    standBySteps.removeAll()
+    guard !frames.isEmpty || !steps.isEmpty || changed || reading.pressure.isThrottling else { return nil }
     return ThermalRow(date: Date(), uptimeSeconds: uptime, reading: reading, frames: frames.count,
-                      inferMeanMs: frames.isEmpty ? nil : frames.reduce(0, +) / Double(frames.count),
-                      inferMaxMs: frames.max(), servingSeconds: serving)
+                      inferMeanMs: frames.isEmpty ? nil : frames.reduce(0) { $0 + $1.step } / Double(frames.count),
+                      inferMaxMs: frames.map(\.step).max(), servingSeconds: serving,
+                      arriveMeanMs: frames.isEmpty ? nil : frames.reduce(0) { $0 + $1.arrive } / Double(frames.count),
+                      arriveMaxMs: frames.map(\.arrive).max(), serverMaxMs: frames.map(\.server).max(),
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, standByMaxMs: steps.max())
   }
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
@@ -168,6 +219,12 @@ public actor Engine {
     status.bytesOut += sent
   }
 
+  /// A frame's answer is ready: its size, and the times that `sinceThermal` keeps. One call, as the answer waits for it.
+  func recordAnswer(out sent: Int, step: Double, arrive: Double, server: Double) {
+    recordTraffic(in: 0, out: sent)
+    sinceThermal.append((step, arrive, server))
+  }
+
   func modelMetadata() throws -> ModelMetadataResponse {
     let slices = String(decoding: try JSONEncoder().encode(sentSlices), as: UTF8.self)
     var parameters: [String: Parameter] = [
@@ -183,7 +240,8 @@ public actor Engine {
       parameters: parameters)
   }
 
-  func infer(_ req: DecodedInferRequest, client: String?) async throws -> (InferResponse, [String: [Float]]) {
+  /// arriveUs: what the frame took to arrive, which the comma can't tell from the time its answer takes
+  func infer(_ req: DecodedInferRequest, client: String?, arriveUs: Int) async throws -> (InferResponse, [String: [Float]]) {
     await waitForTurn(req)
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0
@@ -207,10 +265,10 @@ public actor Engine {
     let micros = (t1 - t0) / 1000
     if servingSince == nil || t1 - lastFrame >= Self.servingGapNs { servingSince = t1 }
     lastFrame = t1
-    sinceThermal.append(Double(micros) / 1000)
     latencies.append(Double(micros) / 1000)
     if latencies.count > Self.latencyWindow { latencies.removeFirst(latencies.count - Self.latencyWindow) }
     status.requests += 1
+    endStandBy()  // together with the next line: the app holds off macOS's own work for as long as either says so
     status.lastRequest = Date()
     status.lastClient = client
     status.sequenceId = sequenceId
@@ -224,6 +282,7 @@ public actor Engine {
         "history_frames": .int(result.historyFrames),
         "non_finite": .bool(result.nonFinite),
         "infer_us": .int(Int(micros)),
+        "arrive_us": .int(arriveUs),
       ],
       outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32,
                                   data: req.wantsBinary("outputs") ? nil : sent)])

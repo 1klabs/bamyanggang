@@ -35,15 +35,17 @@ public final class Session {
   /// or if a Neural Engine model turns out to run on the CPU.
   public static func warmUp(_ model: DrivingModel) throws {
     let session = Session(model: model)
-    let frame = Dictionary(uniqueKeysWithValues: model.inputs.map {
-      ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size))
-    })
-    let times = try (0..<3).map { i in
+    let times = try (0..<3).map { _ in
       let start = DispatchTime.now().uptimeNanoseconds
-      _ = try session.step(frame, seq: i, start: i == 0)
+      try session.stepBlank()
       return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
     }
     if model.neural != nil { try NeuralModel.check(fastest: times.min()!) }
+  }
+
+  /// A step on zeros, for the time it takes: for a session that no real frame goes to.
+  public func stepBlank() throws {
+    _ = try step(model.blankFrame, seq: nil, start: false)
   }
 
   public func reset() {
