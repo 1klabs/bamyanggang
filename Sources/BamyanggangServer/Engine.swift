@@ -18,6 +18,8 @@ public struct EngineStatus: Sendable, Equatable {
   public var sequenceId: Int?
   /// loaded and warmed up (graph compiled), set before the server listens
   public var ready = false
+  /// a comma has connected, and its first frame is still to come (see `Engine.standBy`)
+  public var isStandingBy = false
   public var historyFrames = 0
   public var inferP50Ms: Double?
   public var inferP99Ms: Double?
@@ -59,6 +61,7 @@ public actor Engine {
   /// inference times since the last thermal reading, and what the frames took to arrive and to be answered
   private var sinceThermal: [Double] = []
   private var ways: [(arrive: Double, server: Double)] = []
+  private var standBySteps: [Double] = []
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
@@ -110,21 +113,28 @@ public actor Engine {
   /// an M2, 80 to 434 on an M1 with 8 GB. The comma waits 100 ms for an answer, then its own small model drives, and it takes the big one back only
   /// after more than 6 s without a late answer.
   func standBy() {
-    let inDrive = DispatchTime.now().uptimeNanoseconds - lastFrame < 1_000_000_000  // someone else asks
-    guard model.neural != nil, !inDrive else { return }  // MLX's memory stays wired
+    guard model.neural != nil else { return }  // MLX's memory stays wired
     standingBy?.cancel()
+    status.isStandingBy = true
     standingBy = Task {  // on this actor, so never at the same time as a frame
       let session = Session(model: model), until = ContinuousClock.now + Self.standByFor
       while !Task.isCancelled, ContinuousClock.now < until {
-        do { try session.stepBlank() } catch { return }
+        let start = DispatchTime.now().uptimeNanoseconds
+        if start - lastFrame > 1_000_000_000 {  // someone else's frames keep the model as well, and shouldn't wait
+          do { try session.stepBlank() } catch { break }
+          standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+        }
         try? await Task.sleep(for: Self.standByStep)
       }
+      if !Task.isCancelled { status.isStandingBy = false }
     }
   }
 
   func endStandBy() {
+    guard standingBy != nil else { return }
     standingBy?.cancel()
     standingBy = nil
+    status.isStandingBy = false
   }
 
   public func snapshot() -> EngineStatus {
@@ -162,16 +172,17 @@ public actor Engine {
       status.thermalEvents = Array(status.thermalEvents.suffix(Self.thermalEventsKept))
     }
     status.recentThermal = Array((status.recentThermal + [reading]).suffix(Self.thermalWindow))
-    let frames = sinceThermal, ways = ways
+    let frames = sinceThermal, ways = ways, steps = standBySteps
     sinceThermal.removeAll(keepingCapacity: true)
     self.ways.removeAll(keepingCapacity: true)
-    guard !frames.isEmpty || changed || reading.pressure.isThrottling else { return nil }
+    standBySteps.removeAll()
+    guard !frames.isEmpty || !steps.isEmpty || changed || reading.pressure.isThrottling else { return nil }
     return ThermalRow(date: Date(), uptimeSeconds: uptime, reading: reading, frames: frames.count,
                       inferMeanMs: frames.isEmpty ? nil : frames.reduce(0, +) / Double(frames.count),
                       inferMaxMs: frames.max(), servingSeconds: serving,
                       arriveMeanMs: ways.isEmpty ? nil : ways.reduce(0) { $0 + $1.arrive } / Double(ways.count),
                       arriveMaxMs: ways.map(\.arrive).max(), serverMaxMs: ways.map(\.server).max(),
-                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, standByMaxMs: steps.max())
   }
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
@@ -220,7 +231,6 @@ public actor Engine {
 
   /// arriveUs: what the frame took to arrive, which the comma can't tell from the time its answer takes
   func infer(_ req: DecodedInferRequest, client: String?, arriveUs: Int) async throws -> (InferResponse, [String: [Float]]) {
-    if standingBy != nil { endStandBy() }
     await waitForTurn(req)
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0

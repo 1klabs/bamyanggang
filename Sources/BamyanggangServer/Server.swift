@@ -74,6 +74,7 @@ public enum Server {
       try checkModel(ctx)
       let begin = DispatchTime.now().uptimeNanoseconds
       func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6 }
+      await engine.endStandBy()  // before the rest of the first frame is there, so that none of its steps begins now
       let body = Data(buffer: try await request.body.collect(upTo: maxBody))
       let arrive = ms()
       await engine.recordTraffic(in: body.count, out: 0)

@@ -84,13 +84,13 @@ public final class ThermalSensors {
   }
 }
 
-/// Appends one CSV row per second while the comma is streaming (and on every thermal pressure
+/// Appends one CSV row per second while the comma is streaming or about to (and on every thermal pressure
 /// change) to ~/Library/Logs/Bamyanggang/thermal-<date>.csv, so when throttling sets in during a
 /// drive, and what it does to inference time, can be read back afterwards.
 struct ThermalLog {
   static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Bamyanggang")
   static let header = "time,uptime_s,pressure,soc_c,soc_max_c,battery_c,frames,infer_mean_ms,infer_max_ms,serving_s,"
-    + "arrive_mean_ms,arrive_max_ms,server_max_ms,low_power\n"
+    + "arrive_mean_ms,arrive_max_ms,server_max_ms,low_power,standby_max_ms\n"
 
   private let day = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
   private let time = Date.ISO8601FormatStyle(timeZone: .current)
@@ -102,7 +102,7 @@ struct ThermalLog {
     let line = [row.date.formatted(time), f(row.uptimeSeconds), r.pressure.rawValue, f(r.socTempC), f(r.socMaxTempC),
                 f(r.batteryTempC), "\(row.frames)", f(row.inferMeanMs, "%.2f"), f(row.inferMaxMs, "%.2f"),
                 f(row.servingSeconds, "%.0f"), f(row.arriveMeanMs, "%.2f"), f(row.arriveMaxMs, "%.2f"), f(row.serverMaxMs, "%.2f"),
-                row.lowPower ? "1" : "0"].joined(separator: ",") + "\n"
+                row.lowPower ? "1" : "0", f(row.standByMaxMs, "%.2f")].joined(separator: ",") + "\n"
     do {
       if !FileManager.default.fileExists(atPath: url.path) {
         try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
@@ -140,4 +140,6 @@ struct ThermalRow: Sendable {
   var serverMaxMs: Double?
   /// Low Power Mode, which slows the chip down
   var lowPower = false
+  /// the slowest step on zeros while a first frame was awaited (see `Engine.standBy`)
+  var standByMaxMs: Double?
 }
