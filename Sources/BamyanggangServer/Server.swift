@@ -34,8 +34,11 @@ public enum Server {
     defer { if let wired { Task { _ = await wired.end() } } }
 
     try await engine.warmup()
-    let thermals = Task { await engine.monitorThermals() }
-    defer { thermals.cancel() }
+    let thermals = Task(priority: .utility) { await engine.monitorThermals() }
+    defer {
+      thermals.cancel()
+      Task { await engine.endStandBy() }
+    }
     let app = Application(
       router: router(engine: engine),
       configuration: .init(address: .hostname(host, port: port), serverName: "bamyanggang"),
@@ -53,7 +56,10 @@ public enum Server {
     }
     router.get("/v2/health/live") { _, _ in HTTPResponse.Status.ok }
     router.get(RouterPath(ServerStatus.path)) { _, _ in try json(await engine.serverStatus()) }
-    router.get("/v2/health/ready") { _, _ in HTTPResponse.Status.ok }
+    router.get("/v2/health/ready") { _, _ in
+      await engine.standBy()  // modeld asks this when it connects, and only then
+      return HTTPResponse.Status.ok
+    }
 
     router.get("/v2/models/{model}") { _, ctx in
       try checkModel(ctx)
@@ -66,14 +72,18 @@ public enum Server {
 
     router.post("/v2/models/{model}/infer") { request, ctx -> Response in
       try checkModel(ctx)
+      let begin = DispatchTime.now().uptimeNanoseconds
+      func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6 }
       let body = Data(buffer: try await request.body.collect(upTo: maxBody))
+      let arrive = ms()
       await engine.recordTraffic(in: body.count, out: 0)
       let headerLen = request.headers[headerLength].flatMap(Int.init)
       do {
         let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
-        let (response, binary) = try await engine.infer(decoded, client: ctx.remoteAddress?.ipAddress)
+        let (response, binary) = try await engine.infer(decoded, client: ctx.remoteAddress?.ipAddress, arriveUs: Int(arrive * 1e3))
         let (out, outHeaderLen) = try InferResponseEncoder.encode(response, binary: binary)
         await engine.recordTraffic(in: 0, out: out.count)
+        await engine.recordWay(arrive: arrive, server: ms())
         var headers: HTTPFields = [.contentType: outHeaderLen == nil ? "application/json" : "application/octet-stream"]
         if let outHeaderLen { headers[headerLength] = String(outHeaderLen) }
         return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: out)))

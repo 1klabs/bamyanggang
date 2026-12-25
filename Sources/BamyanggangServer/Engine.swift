@@ -53,8 +53,12 @@ public actor Engine {
   /// when the comma's current unbroken stream of frames began
   private var servingSince: UInt64?
   private var lastFrame: UInt64 = 0
-  /// inference times since the last thermal reading
+  private var standingBy: Task<Void, Never>?
+  /// macOS lets go of the model between 5 and 15 s after its last step (M2). A frame that arrives during one of these waits for it, 20 ms: one in fifty does.
+  private static let standByStep = Duration.seconds(1), standByFor = Duration.seconds(120)
+  /// inference times since the last thermal reading, and what the frames took to arrive and to be answered
   private var sinceThermal: [Double] = []
+  private var ways: [(arrive: Double, server: Double)] = []
 
   let inputs: [TensorMetadata]
   let outputs: [TensorMetadata]
@@ -101,6 +105,28 @@ public actor Engine {
     status.ready = true
   }
 
+  /// Steps on zeros until the first frame comes, for `standByFor` at most. The comma asks whether the server is ready when a drive begins, and sends
+  /// that frame up to 24 s later. By then macOS has let go of a Neural Engine model's memory, and the first step waited until it was back: 48 to 77 ms on
+  /// an M2, 80 to 434 on an M1 with 8 GB. The comma waits 100 ms for an answer, then its own small model drives, and it takes the big one back only
+  /// after more than 6 s without a late answer.
+  func standBy() {
+    let inDrive = DispatchTime.now().uptimeNanoseconds - lastFrame < 1_000_000_000  // someone else asks
+    guard model.neural != nil, !inDrive else { return }  // MLX's memory stays wired
+    standingBy?.cancel()
+    standingBy = Task {  // on this actor, so never at the same time as a frame
+      let session = Session(model: model), until = ContinuousClock.now + Self.standByFor
+      while !Task.isCancelled, ContinuousClock.now < until {
+        do { try session.stepBlank() } catch { return }
+        try? await Task.sleep(for: Self.standByStep)
+      }
+    }
+  }
+
+  func endStandBy() {
+    standingBy?.cancel()
+    standingBy = nil
+  }
+
   public func snapshot() -> EngineStatus {
     var s = status
     s.recentLatencyMs = Array(latencies.suffix(120))
@@ -136,12 +162,16 @@ public actor Engine {
       status.thermalEvents = Array(status.thermalEvents.suffix(Self.thermalEventsKept))
     }
     status.recentThermal = Array((status.recentThermal + [reading]).suffix(Self.thermalWindow))
-    let frames = sinceThermal
+    let frames = sinceThermal, ways = ways
     sinceThermal.removeAll(keepingCapacity: true)
+    self.ways.removeAll(keepingCapacity: true)
     guard !frames.isEmpty || changed || reading.pressure.isThrottling else { return nil }
     return ThermalRow(date: Date(), uptimeSeconds: uptime, reading: reading, frames: frames.count,
                       inferMeanMs: frames.isEmpty ? nil : frames.reduce(0, +) / Double(frames.count),
-                      inferMaxMs: frames.max(), servingSeconds: serving)
+                      inferMaxMs: frames.max(), servingSeconds: serving,
+                      arriveMeanMs: ways.isEmpty ? nil : ways.reduce(0) { $0 + $1.arrive } / Double(ways.count),
+                      arriveMaxMs: ways.map(\.arrive).max(), serverMaxMs: ways.map(\.server).max(),
+                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
   }
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
@@ -168,6 +198,11 @@ public actor Engine {
     status.bytesOut += sent
   }
 
+  /// A frame that has been answered. Both in ms, from its first bytes on: until all of it was there, and until the answer was ready.
+  func recordWay(arrive: Double, server: Double) {
+    ways.append((arrive, server))
+  }
+
   func modelMetadata() throws -> ModelMetadataResponse {
     let slices = String(decoding: try JSONEncoder().encode(sentSlices), as: UTF8.self)
     var parameters: [String: Parameter] = [
@@ -183,7 +218,9 @@ public actor Engine {
       parameters: parameters)
   }
 
-  func infer(_ req: DecodedInferRequest, client: String?) async throws -> (InferResponse, [String: [Float]]) {
+  /// arriveUs: what the frame took to arrive, which the comma can't tell from the time its answer takes
+  func infer(_ req: DecodedInferRequest, client: String?, arriveUs: Int) async throws -> (InferResponse, [String: [Float]]) {
+    if standingBy != nil { endStandBy() }
     await waitForTurn(req)
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0
@@ -224,6 +261,7 @@ public actor Engine {
         "history_frames": .int(result.historyFrames),
         "non_finite": .bool(result.nonFinite),
         "infer_us": .int(Int(micros)),
+        "arrive_us": .int(arriveUs),
       ],
       outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32,
                                   data: req.wantsBinary("outputs") ? nil : sent)])

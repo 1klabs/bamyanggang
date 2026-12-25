@@ -89,18 +89,20 @@ public final class ThermalSensors {
 /// drive, and what it does to inference time, can be read back afterwards.
 struct ThermalLog {
   static let directory = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Bamyanggang")
-  static let header = "time,uptime_s,pressure,soc_c,soc_max_c,battery_c,frames,infer_mean_ms,infer_max_ms,serving_s\n"
+  static let header = "time,uptime_s,pressure,soc_c,soc_max_c,battery_c,frames,infer_mean_ms,infer_max_ms,serving_s,"
+    + "arrive_mean_ms,arrive_max_ms,server_max_ms,low_power\n"
 
   private let day = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
   private let time = Date.ISO8601FormatStyle(timeZone: .current)
 
   func append(_ row: ThermalRow) {
-    let url = Self.directory.appending(path: "thermal-\(row.date.formatted(day)).csv")
+    let url = Self.file(row.date.formatted(day), in: Self.directory)
     func f(_ v: Double?, _ spec: String = "%.1f") -> String { v.map { String(format: spec, $0) } ?? "" }
     let r = row.reading
     let line = [row.date.formatted(time), f(row.uptimeSeconds), r.pressure.rawValue, f(r.socTempC), f(r.socMaxTempC),
                 f(r.batteryTempC), "\(row.frames)", f(row.inferMeanMs, "%.2f"), f(row.inferMaxMs, "%.2f"),
-                f(row.servingSeconds, "%.0f")].joined(separator: ",") + "\n"
+                f(row.servingSeconds, "%.0f"), f(row.arriveMeanMs, "%.2f"), f(row.arriveMaxMs, "%.2f"), f(row.serverMaxMs, "%.2f"),
+                row.lowPower ? "1" : "0"].joined(separator: ",") + "\n"
     do {
       if !FileManager.default.fileExists(atPath: url.path) {
         try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
@@ -113,6 +115,14 @@ struct ThermalLog {
       try handle.write(contentsOf: Data(line.utf8))
     } catch {}  // a full disk shouldn't stop serving
   }
+
+  /// The day's file, or a second one if an older version of the app has begun it with other columns.
+  static func file(_ day: String, in directory: URL) -> URL {
+    let url = directory.appending(path: "thermal-\(day).csv")
+    guard let handle = try? FileHandle(forReadingFrom: url) else { return url }
+    defer { try? handle.close() }
+    return (try? handle.read(upToCount: header.utf8.count)) == Data(header.utf8) ? url : directory.appending(path: "thermal-\(day)-2.csv")
+  }
 }
 
 struct ThermalRow: Sendable {
@@ -124,4 +134,10 @@ struct ThermalRow: Sendable {
   var inferMeanMs: Double?
   var inferMaxMs: Double?
   var servingSeconds: Double?
+  /// from a frame's first bytes to its last, and to its answer: what the cable and the comma's sending take, and this Mac in all
+  var arriveMeanMs: Double?
+  var arriveMaxMs: Double?
+  var serverMaxMs: Double?
+  /// Low Power Mode, which slows the chip down
+  var lowPower = false
 }

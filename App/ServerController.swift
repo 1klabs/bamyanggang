@@ -176,7 +176,7 @@ final class ServerController {
     let modelDirectory = URL(fileURLWithPath: profile.path)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
-    serverTask = Task.detached { [weak self] in
+    serverTask = Task.detached(priority: .high) { [weak self] in  // the frames' way through the server takes it from here
       await previous?.value
       // Once cancelled the state is stop()'s, or the next start()'s, to set.
       let update = { @Sendable (change: @escaping @MainActor (ServerController) -> Void) in
