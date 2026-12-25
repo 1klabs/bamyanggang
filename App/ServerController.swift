@@ -21,6 +21,8 @@ final class ServerController {
   private(set) var addresses: [LocalAddress] = []
   /// Frames came in the last seconds: a model switch, which restarts the server, would end the drive's big model.
   private(set) var isDriving = false
+  /// A comma has connected and will send its first frame soon.
+  private var isDriveAhead = false
   /// Why the last switch went back to the model before it.
   private(set) var switchFailure: LocalizedStringResource?
   /// Requests per second, smoothed.
@@ -241,10 +243,11 @@ final class ServerController {
           self.bluetooth.value = await engine.serverStatus().compactEncoded()
         }
         let driving = self.state == .running && (self.status.lastRequest.map { Date().timeIntervalSince($0) < 5 } ?? false)
+        let ahead = self.state == .running && self.status.isStandingBy
         tick += 1
         if tick % 10 == 0 { self.refreshAddresses() }  // hotspot / cable changes
-        if driving != self.isDriving || tick % 10 == 0 {  // a drive begins or ends, or the charger comes or goes
-          self.isDriving = driving
+        if driving != self.isDriving || ahead != self.isDriveAhead || tick % 10 == 0 {  // a drive begins or ends, or the charger comes or goes
+          (self.isDriving, self.isDriveAhead) = (driving, ahead)
           self.updatePower()
         }
       }
@@ -257,7 +260,8 @@ final class ServerController {
     let awake = isRunning && (!power.isLow || status.lastRequest.map { Date().timeIntervalSince($0) < 300 } ?? false)
     sleepAssertion.isHeld = preventSleep && awake
     lidHold.set(on: staysAwakeClosed && isRunning, held: staysAwakeClosed && awake && !power.isEmpty) { [weak self] in self?.staysAwakeClosed = false }
-    if holdsOffAnalysis, isDriving, power.isExternal { inUse.declare("bamyanggang is serving the driving model") } else { inUse.end() }
+    // from the comma's connection on: macOS takes 2 to 4 s to stop what it does on the Neural Engine
+    if holdsOffAnalysis, isDriving || isDriveAhead, power.isExternal { inUse.declare("bamyanggang is serving the driving model") } else { inUse.end() }
     isSleepStuck = lidHold.isStuck
     isAwakeClosed = LidHold.isSleepDisabled && lidHold.isHeld
   }

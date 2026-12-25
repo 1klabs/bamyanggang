@@ -65,6 +65,11 @@ public final class DrivingModel {
     return lo..<hi
   }
 
+  /// One frame's inputs, all zero.
+  var blankFrame: [String: Data] {
+    Dictionary(uniqueKeysWithValues: inputs.map { ($0.name, Data(count: $0.shape.reduce(1, *) * Self.dtype($0.dtype).size)) })
+  }
+
   public func initialState() -> [MLXArray] {
     states.map { MLXArray.zeros($0.shape, dtype: Self.dtype($0.dtype)) }
   }
