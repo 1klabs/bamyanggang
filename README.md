@@ -147,7 +147,8 @@ seconds, and the comma reported a lagging model. macOS's log shows what it was: 
   whoever waits for it (`Caller` in `NeuralModel.swift`).
 - **The analysis doesn't start.** On external power, while frames come in, the app tells macOS that the Mac is in use; the analysis then doesn't begin,
   and one that runs is suspended. With the lid closed on a charger, macOS's log shows it waiting for that reason (`deviceActivity == 1`) for the twelve
-  minutes that frames came, and starting seconds after they stopped. This keeps the display on. Settings → General turns it off.
+  minutes that frames came, and starting seconds after they stopped. For a Neural Engine model this begins when a comma connects, as macOS takes 2 to 4 s to
+  suspend what runs. This keeps the display on. Settings → General turns it off.
 
 Both versions as servers on the M2, one at a time in turns, with frames of a real drive sent over HTTP at 20 Hz (400 to 600 a cell):
 
@@ -157,7 +158,28 @@ Both versions as servers on the M2, one at a time in turns, with frames of a rea
 | A 150 ms job on the Neural Engine once a second | 21.2 ms, 200.5 ms, 4.5% | 22.6 ms, **36.8 ms, 0.3%** |
 | That, and 8 busy programs on the CPU | 23.1 ms, 219.6 ms, 4.8% | 23.7 ms, **34.9 ms, 0.2%** |
 
-The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. v0.1.4 has not been driven with yet.
+The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. On a drive of 85 minutes with the M2 and v0.1.4 since
+(101,584 frames, the Mac's own log), the model took 20.3 ms on average and 29 ms at most after the first second.
+
+### The first frame of a drive
+
+A comma connects up to 24 seconds before it sends its first frame. When nothing has asked for a Neural Engine model for a while, macOS lets go of its memory,
+and the next frame has to wait until it is back. Springbock on the M2, seven tries each:
+
+| Pause | The frame after it |
+| --- | --- |
+| Up to 5 s | 21 to 31 ms |
+| 15 s | 38 to 64 ms |
+| 30 s | 62 to 79 ms |
+
+So from a comma's connection until its first frame such a model runs on zeros once a second, for two minutes at most (`standBy` in `Engine.swift`). With 24 s
+in between, over HTTP on the M2 itself, the first answer takes **34 ms on average (26 to 41) instead of 64 (57 to 73)**, five tries each in turns. The comma
+waits 100 ms for an answer. Then its own small model drives, and it takes the big one back only after more than six seconds in which every answer came before
+the next frame.
+
+On an M1 MacBook Air with 8 GB and v0.1.4, the first frame took 80 to 434 ms in each of four drives, and in three of them the big model never got to drive: 5 to 9%
+of the answers came just after the next frame. This has not been tried there yet. It only takes care of the first frame: a later answer that is late for another
+reason leaves that M1 where it was.
 
 ### Accuracy
 
@@ -229,7 +251,8 @@ make serve ARGS="--model Models/springbock-coreml"
 
 ### Limits
 
-- Driven with only on one M2 MacBook Air with one comma 3X. On an M4, with recorded drives, a round trip takes 23 to 26 ms. Speed, and what keeping a
+- Driven with on an M2 MacBook Air, and for a few minutes on an M1 MacBook Air with 8 GB, where the big model failed in three of four drives (see
+  [The first frame of a drive](#the-first-frame-of-a-drive)). On an M4, with recorded drives, a round trip takes 23 to 26 ms. Speed, and what keeping a
   core awake gains, may differ on other chips.
 - A model with a new graph is refused until it is checked: that `convert.py` converts it faithfully (`--float32`), and that its queues are the ones
   `NeuralModel` keeps. Then add its digest to `NeuralModel.supported`.

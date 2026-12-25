@@ -56,14 +56,16 @@ public enum Server {
     }
     router.get("/v2/health/live") { _, _ in HTTPResponse.Status.ok }
     router.get(RouterPath(ServerStatus.path)) { _, _ in try json(await engine.serverStatus()) }
-    router.get("/v2/health/ready") { _, _ in
-      await engine.standBy()  // modeld asks this when it connects, and only then
+    router.get("/v2/health/ready") { _, ctx in
+      await engine.recordReady(client: ctx.remoteAddress?.ipAddress)
       return HTTPResponse.Status.ok
     }
 
     router.get("/v2/models/{model}") { _, ctx in
       try checkModel(ctx)
-      return try json(await engine.modelMetadata())
+      let metadata = try json(await engine.modelMetadata())
+      await engine.standByIfReadyWasAsked(client: ctx.remoteAddress?.ipAddress)
+      return metadata
     }
     router.get("/v2/models/{model}/ready") { _, ctx in
       try checkModel(ctx)
@@ -74,7 +76,6 @@ public enum Server {
       try checkModel(ctx)
       let begin = DispatchTime.now().uptimeNanoseconds
       func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6 }
-      await engine.endStandBy()  // before the rest of the first frame is there, so that none of its steps begins now
       let body = Data(buffer: try await request.body.collect(upTo: maxBody))
       let arrive = ms()
       await engine.recordTraffic(in: body.count, out: 0)
@@ -83,8 +84,7 @@ public enum Server {
         let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
         let (response, binary) = try await engine.infer(decoded, client: ctx.remoteAddress?.ipAddress, arriveUs: Int(arrive * 1e3))
         let (out, outHeaderLen) = try InferResponseEncoder.encode(response, binary: binary)
-        await engine.recordTraffic(in: 0, out: out.count)
-        await engine.recordWay(arrive: arrive, server: ms())
+        await engine.recordAnswer(out: out.count, step: Double(response.parameters?["infer_us"]?.int ?? 0) / 1e3, arrive: arrive, server: ms())
         var headers: HTTPFields = [.contentType: outHeaderLen == nil ? "application/json" : "application/octet-stream"]
         if let outHeaderLen { headers[headerLength] = String(outHeaderLen) }
         return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: out)))
