@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSBluetoothAlwaysUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lets the iPhone app show this server's metrics over Bluetooth."
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크 없이도 iPhone 앱이 Bluetooth로 이 서버의 상태를 보여 줄 수 있게 합니다."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

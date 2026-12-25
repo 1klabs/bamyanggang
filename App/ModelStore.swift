@@ -105,9 +105,9 @@ extension ModelMode {
 
   var explanation: String {
     switch self {
-    case .fp16: "The model as comma made it, on the GPU."
-    case .int8: "8-bit weights on the GPU, about half the size. The outputs differ slightly from FP16's."
-    case .neuralEngine: "Runs beside the GPU, at a fraction of its power. The outputs are not the same bits as FP16's, but about as exact. About 22 ms a frame on an M2."
+    case .fp16: String(app: "The model as comma made it, on the GPU.")
+    case .int8: String(app: "8-bit weights on the GPU: half the size, slightly different outputs.")
+    case .neuralEngine: String(app: "A fraction of the GPU's power, and about as exact. About 22 ms a frame on an M2.")
     }
   }
 }
@@ -115,8 +115,8 @@ extension ModelMode {
 extension Quantization {
   var label: String {
     switch self {
-    case .none: "None (fp16)"
-    case .int8: "8-bit (int8)"
+    case .none: String(app: "None (fp16)")
+    case .int8: String(app: "8-bit (int8)")
     }
   }
 }
@@ -135,11 +135,11 @@ final class ModelStore {
 
     var label: String {
       switch self {
-      case .downloading: "Downloading…"
-      case .converting: "Converting…"
-      case .installingTools: "Installing the conversion tools…"
-      case .convertingToCoreML: "Converting to Core ML…"
-      case .preparing: "Preparing it for this Mac's Neural Engine…"
+      case .downloading: String(app: "Downloading…")
+      case .converting: String(app: "Converting…")
+      case .installingTools: String(app: "Installing the conversion tools…")
+      case .convertingToCoreML: String(app: "Converting to Core ML…")
+      case .preparing: String(app: "Preparing it for this Mac's Neural Engine…")
       }
     }
 
@@ -224,7 +224,7 @@ final class ModelStore {
   private func run(_ profile: ModelProfile, _ model: CatalogModel, then done: @escaping @MainActor (ModelProfile) -> Void) {
     guard work[profile.id] == nil else { return }
     guard profile.usesCoreML != true || !isConvertingToCoreML else {
-      failures[profile.id] = "Another model is being converted to Core ML. Try again when it is done."
+      failures[profile.id] = String(app: "Another model is being converted to Core ML. Try again when it is done.")
       return
     }
     let id = profile.id, mode = profile.installedAs, place = URL(fileURLWithPath: profile.path)
@@ -375,5 +375,5 @@ private final class DownloadProgress: NSObject, URLSessionTaskDelegate, @uncheck
 
 struct ModelError: LocalizedError {
   let errorDescription: String?
-  init(_ message: String) { errorDescription = message }
+  init(_ message: LocalizedStringResource) { errorDescription = String(app: message) }
 }

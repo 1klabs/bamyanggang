@@ -15,12 +15,14 @@ struct BamyanggangApp: App {
   var body: some Scene {
     MenuBarExtra {
       MenuContent(server: server, updater: updater)
+        .environment(\.locale, LanguageSetting.shared.locale)
     } label: {
       Image(nsImage: menuBarImage(server.menuBarSymbol))
     }
 
     Window("Bamyanggang", id: "dashboard") {
       DashboardView(server: server)
+        .environment(\.locale, LanguageSetting.shared.locale)
         .frame(minWidth: 760, idealWidth: 920, minHeight: 520, idealHeight: 560)
         // a menu bar app (LSUIElement) that is in the Dock while the dashboard is open
         .onAppear {
@@ -34,6 +36,7 @@ struct BamyanggangApp: App {
 
     Settings {
       SettingsView(server: server, updater: updater, models: models)
+        .environment(\.locale, LanguageSetting.shared.locale)
     }
   }
 }

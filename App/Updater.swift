@@ -78,7 +78,7 @@ final class Updater {
   }
   private(set) var found: Build?
   private(set) var busy = false
-  private(set) var said = ""
+  private(set) var said: LocalizedStringResource = ""
   private var checked = Date.distantPast
 
   var available: Bool { found.map { !$0.isCurrent(version) } ?? false }
@@ -109,10 +109,10 @@ final class Updater {
     do {
       let b = try await Task.detached { try await Self.latest(channel) }.value
       found = b
-      said = b.isCurrent(version) ? "\(version) is the newest." : "\(b.version) is out; this is \(version.isEmpty ? "a build of your own" : version)."
+      said = b.isCurrent(version) ? "\(version) is the newest." : version.isEmpty ? "\(b.version) is out; this is a build of your own." : "\(b.version) is out; this is \(version)."
     } catch {
       found = nil
-      said = error.localizedDescription
+      said = "\(error.localizedDescription)"
     }
     checked = .now
   }
@@ -129,7 +129,7 @@ final class Updater {
       said = "Updated to \(b.version); restarting…"
       Self.relaunch(bundle)
     } catch {
-      said = error.localizedDescription
+      said = "\(error.localizedDescription)"
     }
   }
 
@@ -359,5 +359,5 @@ final class Updater {
 
 struct UpdateError: LocalizedError {
   let errorDescription: String?
-  init(_ message: String) { errorDescription = message }
+  init(_ message: LocalizedStringResource) { errorDescription = String(app: message) }
 }

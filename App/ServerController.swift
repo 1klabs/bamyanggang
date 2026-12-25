@@ -13,7 +13,7 @@ final class ServerController {
     case stopped
     case starting
     case running
-    case failed(String)
+    case failed(LocalizedStringResource)
   }
 
   private(set) var state: State = .stopped
@@ -22,7 +22,7 @@ final class ServerController {
   /// Frames came in the last seconds: a model switch, which restarts the server, would end the drive's big model.
   private(set) var isDriving = false
   /// Why the last switch went back to the model before it.
-  private(set) var switchFailure: String?
+  private(set) var switchFailure: LocalizedStringResource?
   /// Requests per second, smoothed.
   private(set) var requestRate: Double = 0
   private var lastRequestCount = 0
@@ -115,7 +115,7 @@ final class ServerController {
       } else {
         "Waiting for comma"
       }
-    case .failed(let msg): "Failed: \(msg)"
+    case .failed(let why): "Failed: \(String(app: why))"
     }
   }
 
@@ -156,8 +156,12 @@ final class ServerController {
 
   func start(fallback: ModelProfile? = nil) {
     guard !isRunning else { return }
-    guard let profile, profile.isReady else {
-      state = .failed(profile == nil ? "no model, add one in Settings › Model" : "the model's folder is gone, add it again in Settings › Model")
+    guard let profile else {
+      state = .failed("no model, add one in Settings › Model")
+      return
+    }
+    guard profile.isReady else {
+      state = .failed("the model's folder is gone, add it again in Settings › Model")
       return
     }
     state = .starting
@@ -187,9 +191,9 @@ final class ServerController {
         await update { $0.state = .stopped }
       } catch {
         await update {
-          $0.state = .failed("\(error)")
+          $0.state = .failed("\(String(describing: error))")
           if let fallback {
-            $0.switchFailure = "\(profile.name) did not start, so the model before it is back: \(error)"
+            $0.switchFailure = "\(profile.name) did not start, so the model before it is back: \(String(describing: error))"
             $0.profile = fallback
             $0.start()
           }

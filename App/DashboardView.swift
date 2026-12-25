@@ -113,7 +113,7 @@ private struct SummaryBar: View {
     }
   }
 
-  private func figure(_ title: String, _ value: String, color: Color? = nil) -> some View {
+  private func figure(_ title: LocalizedStringKey, _ value: String, color: Color? = nil) -> some View {
     VStack(spacing: 2) {
       Text(title).font(.caption).foregroundStyle(.secondary)
       Text(value)
@@ -325,7 +325,7 @@ private struct SessionInfo: View {
   /// every recorded pressure change, for the tooltip
   private var throttleHistory: String {
     let events = server.status.thermalEvents
-    guard !events.isEmpty else { return "No thermal pressure changes since the server started" }
+    guard !events.isEmpty else { return String(app: "No thermal pressure changes since the server started") }
     return events.map { e in
       "\(e.pressure.rawValue.capitalized) at \(Duration.seconds(e.uptimeSeconds).short) uptime" + Self.describe(e)
     }.joined(separator: "\n")

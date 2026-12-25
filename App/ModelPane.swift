@@ -96,7 +96,7 @@ struct ModelPane: View {
           Text(status(profile).text)
         }
       } footer: {
-        if let failure = models.failures[profile.id] ?? (server.profile == profile ? server.switchFailure : nil) {
+        if let failure = models.failures[profile.id] ?? (server.profile == profile ? server.switchFailure.map { String(app: $0) } : nil) {
           Text(failure).foregroundStyle(.red)
         } else if server.isDriving, server.profile != profile {
           Text("The comma is driving on another model. Switch when it is parked.")
@@ -131,14 +131,14 @@ struct ModelPane: View {
 
   private func status(_ profile: ModelProfile) -> (text: String, color: Color) {
     if let work = models.work[profile.id] { return (work.label, .orange) }
-    if models.failures[profile.id] != nil { return ("Not installed", .red) }
-    if !profile.isReady { return ("Its folder is gone", .red) }
-    guard server.profile == profile else { return ("Not in use", .secondary) }
+    if models.failures[profile.id] != nil { return (String(app: "Not installed"), .red) }
+    if !profile.isReady { return (String(app: "Its folder is gone"), .red) }
+    guard server.profile == profile else { return (String(app: "Not in use"), .secondary) }
     switch server.state {
     case .running: return ("Running", .green)
     case .starting: return ("Loading…", .orange)
-    case .stopped: return ("Selected, server stopped", .secondary)
-    case .failed(let message): return ("Failed: \(message)", .red)
+    case .stopped: return (String(app: "Selected, server stopped"), .secondary)
+    case .failed: return (server.stateDescription, .red)
     }
   }
 
@@ -260,7 +260,7 @@ private struct AddModelSheet: View {
             .toggleStyle(.switch)
             .disabled(model?.worksWithCoreML != true)
           Text(model?.worksWithCoreML == true
-               ? "Converts the model to run on the Neural Engine instead of the GPU: about twice as fast, at a fraction of the power. The outputs are not the same bits as on the GPU, but about as exact."
+               ? "Runs on the Neural Engine instead of the GPU: about twice as fast, at a fraction of the power, and about as exact."
                : "Not available for this model yet.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, 6)
@@ -269,7 +269,7 @@ private struct AddModelSheet: View {
           }
           .fixedSize()
           .disabled(mode == .neuralEngine)
-          Text(mode == .neuralEngine ? "Core ML models are always 16-bit." : "None runs the model as comma made it. 8-bit takes about half the space and is a few percent faster, but changes its outputs by about 1% and hasn't been tested on the road.")
+          Text(mode == .neuralEngine ? "Core ML models are always 16-bit." : "8-bit takes half the space, but changes the outputs by about 1% and hasn't been tested on the road.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -293,7 +293,7 @@ private struct AddModelSheet: View {
     }
   }
 
-  private var toolsDetail: String {
+  private var toolsDetail: LocalizedStringKey {
     let size = CoreMLTools.bytes.formatted(.byteCount(style: .file))
     if let version = CoreMLTools.homebrewPython?.version {
       return "Apple's coremltools will be installed for Homebrew's Python \(version), \(size), in Bamyanggang's own folder. Homebrew's packages stay as they are."
@@ -309,7 +309,8 @@ private struct AddModelSheet: View {
     let needed = model.bytes * (hasModel ? 2 : 4) + (hasTools ? 0 : 2 * CoreMLTools.bytes)
     let free = ModelStore.freeSpace(at: parent)
     let hasSpace = free.map { $0 > needed } ?? true
-    let blocked = isDriving ? "The comma is driving. Convert the model when it is parked."
+    let size = needed.formatted(.byteCount(style: .file))
+    let blocked: LocalizedStringKey? = isDriving ? "The comma is driving. Convert the model when it is parked."
       : models.isConvertingToCoreML ? "Another model is being converted. Wait until it is done." : nil
     return VStack(alignment: .leading, spacing: 14) {
       VStack(alignment: .leading, spacing: 4) {
@@ -325,12 +326,12 @@ private struct AddModelSheet: View {
                       detail: hasTools ? "coremltools is installed" : toolsDetail)
           Divider()
           Requirement(state: hasSpace ? .met : .missing, title: "Free space",
-                      detail: "Needs \(needed.formatted(.byteCount(style: .file))) while converting" + (free.map { ", \($0.formatted(.byteCount(style: .file))) free" } ?? ""))
+                      detail: free.map { "Needs \(size) while converting, \($0.formatted(.byteCount(style: .file))) free" } ?? "Needs \(size) while converting")
         }
         .padding(6)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      Text("At the end the model is tried on this Mac's Neural Engine. If it can't run there, nothing is installed.")
+      Text("If it can't run on this Mac's Neural Engine, nothing is installed.")
         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let blocked { Text(blocked).foregroundStyle(.red) }
       HStack {
@@ -344,12 +345,12 @@ private struct AddModelSheet: View {
     }
   }
 
-  private func chooseFolder(_ message: String) -> URL? {
+  private func chooseFolder(_ message: LocalizedStringResource) -> URL? {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.canCreateDirectories = true
-    panel.message = message
+    panel.message = String(app: message)
     return panel.runModal() == .OK ? panel.url : nil
   }
 
@@ -374,8 +375,8 @@ private struct AddModelSheet: View {
 private struct Requirement: View {
   enum State { case met, download, missing }
   let state: State
-  let title: String
-  let detail: String
+  let title: LocalizedStringKey
+  let detail: LocalizedStringKey
 
   var body: some View {
     Label {

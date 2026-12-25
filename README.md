@@ -242,6 +242,10 @@ live session/latency stats, and an idle-sleep assertion while the server runs. *
 a closed Mac awake too. macOS lets only an administrator do that, so it asks for a password once each time the app opens (`LidHold` in
 `App/SleepAssertion.swift`). It ends when the server stops or the app quits, and at 10% battery unless frames are coming in.
 
+It is in English or Korean: in the Mac's language, or in the one chosen in Settings → General, which it changes to at once, with the server running on.
+The Korean texts are in `App/Localizable.xcstrings`; states (Serving, Idle) and names (Neural Engine) stay as they are. A text that code makes as a
+`String` has to be made with `String(app:)` to follow (`App/Language.swift`).
+
 ```sh
 xcodebuild -downloadComponent MetalToolchain   # one-time; swift build can't make MLX's metallib
 make open                     # build + launch Bamyanggang.app (or open Bamyanggang.xcodeproj in Xcode)

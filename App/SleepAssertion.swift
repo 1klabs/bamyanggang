@@ -97,7 +97,7 @@ final class LidHold {
     let ask = Process()
     ask.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
     ask.arguments = ["-e", "on run argv", "-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges", "-e", "end run",
-                     Self.command(pid: getpid(), flag: Self.flag.path), "Bamyanggang keeps this Mac awake with its lid closed while the server runs."]
+                     Self.command(pid: getpid(), flag: Self.flag.path), String(app: "Bamyanggang keeps this Mac awake with its lid closed while the server runs.")]
     ask.terminationHandler = { done in
       let started = done.terminationStatus == 0
       Task { @MainActor in

@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		010EA7E4C66700AC83C7CE1E /* ModelStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C651B00F1A1E4A354A4329BD /* ModelStore.swift */; };
+		27F1EA2C672EBB1E136716B0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = C80C0A99D48EFE2216651C1C /* Localizable.xcstrings */; };
 		2F3ACEFDFA3F5A0257398215 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F09F519D25F1E7E611054FB7 /* SettingsView.swift */; };
 		3025B1CF2342AE2A87D164E5 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9770EE06F65A928EB26236AB /* DashboardView.swift */; };
 		3774FFA06634D94969D9E4FB /* SessionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEDFBA702E2CCE63B7561B41 /* SessionView.swift */; };
@@ -18,6 +19,7 @@
 		6392C6F9D9E4F74F5318823C /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CF94F9FC9741FC733A6175 /* DashboardView.swift */; };
 		691EC228E07E708EE64C2D5E /* BluetoothClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = C841F17CBF09F5953CFF9FEB /* BluetoothClient.swift */; };
 		703FCD59429ED89D0B8C7C69 /* BamyanggangCore in Frameworks */ = {isa = PBXBuildFile; productRef = 01CA50B087BAA3A7657EB851 /* BamyanggangCore */; };
+		7EC3D5EBAD23384DC95D2021 /* Language.swift in Sources */ = {isa = PBXBuildFile; fileRef = 839CB1E3FFB18CB54E54EDD8 /* Language.swift */; };
 		87F47E32843B665D491295C4 /* BamyanggangApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9150884D239F9849C3ED632 /* BamyanggangApp.swift */; };
 		8AB8D2E7D96550730EC0A90C /* BamyanggangMobileApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */; };
 		9AEB99028C2E76695057B464 /* BamyanggangProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = 430A70F01D51E1CD4D317800 /* BamyanggangProtocol */; };
@@ -28,6 +30,7 @@
 		ABD2085D1AB0CC3F115904FA /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 18E5567E18D42D64E2CA694E /* AppIcon.icon */; };
 		ACB0712BBE6C8024C5F8B99D /* CoreMLTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1F97140200B9BC93FA0A013 /* CoreMLTools.swift */; };
 		B90D198119FFD320851B1DC0 /* coreml in Resources */ = {isa = PBXBuildFile; fileRef = 6A153F33613A4080580638ED /* coreml */; };
+		DCE6C0B76E2EA458471196EE /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = B4756CC83B62B7004B9B5F3F /* InfoPlist.xcstrings */; };
 		DE6FF07589FC464B0A006674 /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4743A20B65DF72A0F1771F6D /* Updater.swift */; };
 		E358EA5276C024CE83371A37 /* ModelPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9426A1C18303C73206E8AF7 /* ModelPane.swift */; };
 		F619EE2A9C1EE65F9575F5D1 /* MetricsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */; };
@@ -44,14 +47,17 @@
 		643F6D27F1B5F6D455BCFF90 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		6A153F33613A4080580638ED /* coreml */ = {isa = PBXFileReference; lastKnownFileType = folder; name = coreml; path = tools/coreml; sourceTree = SOURCE_ROOT; };
 		791C571D913F62B6551BFB19 /* BamyanggangMobile.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BamyanggangMobile.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		839CB1E3FFB18CB54E54EDD8 /* Language.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Language.swift; sourceTree = "<group>"; };
 		9770EE06F65A928EB26236AB /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		98B402CAF819E1DC1C0AF304 /* BamyanggangMobileApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BamyanggangMobileApp.swift; sourceTree = "<group>"; };
 		9EA0AE842A97911CA60B6F0F /* MetricsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetricsStore.swift; sourceTree = "<group>"; };
 		ABD4A698B8436411563C74F1 /* ServerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerController.swift; sourceTree = "<group>"; };
 		AEDFBA702E2CCE63B7561B41 /* SessionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionView.swift; sourceTree = "<group>"; };
 		B1F97140200B9BC93FA0A013 /* CoreMLTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreMLTools.swift; sourceTree = "<group>"; };
+		B4756CC83B62B7004B9B5F3F /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		BC51D077B4524C7EC474A6EC /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		C651B00F1A1E4A354A4329BD /* ModelStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelStore.swift; sourceTree = "<group>"; };
+		C80C0A99D48EFE2216651C1C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		C841F17CBF09F5953CFF9FEB /* BluetoothClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothClient.swift; sourceTree = "<group>"; };
 		D1F135F458BEC69A6325C57A /* BluetoothPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BluetoothPublisher.swift; sourceTree = "<group>"; };
 		D66BE5F0C304073A2957264C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -92,6 +98,9 @@
 				B1F97140200B9BC93FA0A013 /* CoreMLTools.swift */,
 				43CF94F9FC9741FC733A6175 /* DashboardView.swift */,
 				257E899879262D20F1F95F6E /* Info.plist */,
+				B4756CC83B62B7004B9B5F3F /* InfoPlist.xcstrings */,
+				839CB1E3FFB18CB54E54EDD8 /* Language.swift */,
+				C80C0A99D48EFE2216651C1C /* Localizable.xcstrings */,
 				F9426A1C18303C73206E8AF7 /* ModelPane.swift */,
 				C651B00F1A1E4A354A4329BD /* ModelStore.swift */,
 				ABD4A698B8436411563C74F1 /* ServerController.swift */,
@@ -232,6 +241,7 @@
 			knownRegions = (
 				Base,
 				en,
+				ko,
 			);
 			mainGroup = 238B72884D18B05EAF9CC5B2;
 			minimizedProjectReferenceProxies = 1;
@@ -263,6 +273,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				ABD2085D1AB0CC3F115904FA /* AppIcon.icon in Resources */,
+				DCE6C0B76E2EA458471196EE /* InfoPlist.xcstrings in Resources */,
+				27F1EA2C672EBB1E136716B0 /* Localizable.xcstrings in Resources */,
 				B90D198119FFD320851B1DC0 /* coreml in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -292,6 +304,7 @@
 				5C687F3F809335CEAC8E6909 /* BluetoothPublisher.swift in Sources */,
 				ACB0712BBE6C8024C5F8B99D /* CoreMLTools.swift in Sources */,
 				6392C6F9D9E4F74F5318823C /* DashboardView.swift in Sources */,
+				7EC3D5EBAD23384DC95D2021 /* Language.swift in Sources */,
 				E358EA5276C024CE83371A37 /* ModelPane.swift in Sources */,
 				010EA7E4C66700AC83C7CE1E /* ModelStore.swift in Sources */,
 				3B01FB1AE41A3443A43B906C /* ServerController.swift in Sources */,
@@ -380,6 +393,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
@@ -490,6 +504,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = me.alex4386.bamyanggang;
 				PRODUCT_NAME = Bamyanggang;
 				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;

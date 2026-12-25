@@ -2,7 +2,8 @@ import ServiceManagement
 import SwiftUI
 import BamyanggangServer
 
-/// Standard macOS settings window: toolbar tabs, each pane a grouped form like System Settings.
+/// Standard macOS settings window: toolbar tabs, each pane a grouped form like System Settings, all of one size, so that the window stays as it is
+/// from tab to tab.
 struct SettingsView: View {
   @Bindable var server: ServerController
   let updater: Updater
@@ -11,18 +12,19 @@ struct SettingsView: View {
   var body: some View {
     TabView {
       Tab("General", systemImage: "gearshape") {
-        GeneralPane(server: server, updater: updater).frame(width: 520, height: 440)
+        GeneralPane(server: server, updater: updater)
       }
       Tab("Server", systemImage: "server.rack") {
-        ServerPane(server: server).frame(width: 520, height: 230)
+        ServerPane(server: server)
       }
       Tab("Model", systemImage: "cpu") {
-        ModelPane(server: server, models: models).frame(width: 680, height: 500)
+        ModelPane(server: server, models: models)
       }
       Tab("Network", systemImage: "network") {
-        NetworkPane(server: server).frame(width: 520, height: 300)
+        NetworkPane(server: server)
       }
     }
+    .frame(width: 680, height: 600)  // General whole, in either language
   }
 }
 
@@ -31,21 +33,32 @@ struct SettingsView: View {
 private struct GeneralPane: View {
   @Bindable var server: ServerController
   let updater: Updater
+  @Bindable private var language = LanguageSetting.shared
   @State private var openAtLogin = SMAppService.mainApp.status == .enabled
   @State private var loginError: String?
 
   private var lidNote: String {
-    let ends = "It ends when the server stops, when Bamyanggang quits, and at 10% battery unless frames are coming in."
-    return switch (server.staysAwakeClosed, server.isSleepDisabled) {
-    case (true, true): "In effect: closing the lid doesn't sleep this Mac now. " + ends
-    case (true, false): "Not in effect" + (server.isRunning ? " yet: macOS needs an administrator's password." : ": the server isn't running.")
-    case (false, true): "This Mac is set never to sleep, whether Bamyanggang runs or not (pmset disablesleep 1). Turning this switch on and off again ends that."
-    case (false, false): "Without it, closing the lid sleeps the Mac. macOS asks for an administrator's password, once each time Bamyanggang opens. " + ends
+    switch (server.staysAwakeClosed, server.isSleepDisabled) {
+    case (true, true): String(app: "In effect: closing the lid doesn't sleep this Mac.")
+    case (true, false) where server.isRunning: String(app: "Takes effect once you enter an administrator's password.")
+    case (true, false): String(app: "Takes effect while the server runs.")
+    case (false, true): String(app: "This Mac doesn't sleep now, even with this off. Turning it on and off ends that.")
+    case (false, false): String(app: "Asks for an administrator's password each time the app opens.")
     }
   }
 
   var body: some View {
     Form {
+      Section {
+        Picker(selection: $language.chosen) {
+          Text("Same as macOS").tag(Language?.none)
+          ForEach(Language.allCases) { Text(verbatim: $0.name).tag(Optional($0)) }
+        } label: {
+          Text("Language")
+          if language.changedSinceLaunch { Text("macOS's own menus follow when the app is opened again.") }
+        }
+      }
+
       Section {
         Toggle("Open at login", isOn: $openAtLogin)
           .onChange(of: openAtLogin) { _, on in
@@ -72,7 +85,7 @@ private struct GeneralPane: View {
       Section {
         Toggle("Hold off macOS's photo and video analysis while serving", isOn: $server.holdsOffAnalysis)
       } footer: {
-        Text("On the charger, a Mac that nobody uses analyzes photos and videos on the Neural Engine, and the driving model's frames come late. While frames come in, Bamyanggang tells macOS that the Mac is in use. The display stays on meanwhile.")
+        Text("Keeps frames on time while the Mac charges. The display stays on meanwhile.")
       }
 
       UpdatesSection(updater: updater)
@@ -90,7 +103,7 @@ private struct UpdatesSection: View {
   var body: some View {
     Section {
       LabeledContent("Version") {
-        Text(verbatim: updater.version.isEmpty ? "Built by hand" : updater.version).textSelection(.enabled)
+        Text(updater.version.isEmpty ? String(app: "Built by hand") : updater.version).textSelection(.enabled)
       }
       Picker("Channel", selection: $updater.channel) {
         ForEach(Updater.Channel.allCases) { Text($0.name).tag($0) }
@@ -104,13 +117,13 @@ private struct UpdatesSection: View {
         Text("Every Week").tag(168)
       } label: {
         Text("Check Automatically")
-        Text("Asks GitHub for a newer build of the channel this often, which lets GitHub see this Mac's IP address. Nightly builds are not checked.")
+        Text("Asks GitHub, which sees this Mac's IP address. Nightly builds are not checked.")
       }
     } header: {
       Text("Updates")
     } footer: {
       HStack(alignment: .firstTextBaseline) {
-        Text(updater.busy ? "Working…" : updater.said).textSelection(.enabled)
+        Text(String(app: updater.busy ? "Working…" : updater.said)).textSelection(.enabled)
         Spacer()
         if updater.available, let found = updater.found {
           Button("Update to \(found.version)…") { confirming = true }.buttonStyle(.borderedProminent)
