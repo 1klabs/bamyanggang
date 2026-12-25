@@ -63,6 +63,7 @@ private struct MenuContent: View {
     Divider()
     Button(server.isRunning ? "Stop Server" : "Start Server") { server.toggle() }
     Toggle("Stay Awake with the Lid Closed", isOn: $server.staysAwakeClosed)
+    if server.isSleepStuck { Button("Let This Mac Sleep Again…") { server.letSleep() } }
     Button("Open Dashboard…") {
       openWindow(id: "dashboard")
       NSApp.activate()

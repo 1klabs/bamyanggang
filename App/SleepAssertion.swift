@@ -55,6 +55,8 @@ struct PowerSource {
   var battery: Double?
   /// Close to its end: macOS doesn't put a Mac to sleep that is kept awake, it runs out.
   var isLow: Bool { !isExternal && (battery ?? 1) <= 0.1 }
+  /// The last moment for macOS to put it to sleep. `pmset disablesleep` is kept on disk and would outlive a battery that runs out.
+  var isEmpty: Bool { !isExternal && (battery ?? 1) <= 0.03 }
 
   static var current: PowerSource {
     var now = PowerSource()
@@ -73,10 +75,14 @@ struct PowerSource {
 /// (kPMSetClamshellSleepState), but macOS clears it about a second after a charger is plugged in, and a closed Mac would sleep right then.
 /// So one password starts a loop that runs as root for as long as this app does, and that has sleep disabled while the file `flag` exists.
 @MainActor
+@Observable
 final class LidHold {
   private static let flag = ModelStore.directory.deletingLastPathComponent().appending(path: "awake-with-lid-closed")
-  private enum Loop { case none, asking, running }
-  private var loop = Loop.none
+  private(set) var isAsking = false
+  /// The loop's process; 0, for which `kill` finds this one, if it didn't say.
+  @ObservationIgnored private var loop: pid_t?
+  @ObservationIgnored private(set) var isHeld = false
+  @ObservationIgnored private var letGo: SuspendingClock.Instant?
 
   /// Whether the Mac is set not to sleep at all, by this app or by anyone.
   static var isSleepDisabled: Bool {
@@ -85,39 +91,68 @@ final class LidHold {
     return IORegistryEntryCreateCFProperty(root, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool ?? false
   }
 
-  /// Asks for the password if the loop isn't running yet. `refused` is called if it isn't given.
-  func set(_ held: Bool, refused: @escaping @MainActor () -> Void) {
-    guard held else { try? FileManager.default.removeItem(at: Self.flag); return }
-    if !FileManager.default.fileExists(atPath: Self.flag.path) {
+  /// Sleep is disabled, and not for this app now: by someone's own `pmset`, or since the Mac went down with it. The loop needs a moment to let go.
+  var isStuck: Bool { Self.isSleepDisabled && !isHeld && letGo.map { .now - $0 > .seconds(5) } ?? true }
+
+  /// `on` starts the loop, which takes the password; `held` has sleep disabled. `off` is called if the password isn't given, or if the loop is gone:
+  /// the switch then says so, and can be turned on again.
+  func set(on: Bool, held: Bool, off: @escaping @MainActor () -> Void) {
+    if isHeld, !held { letGo = .now }
+    isHeld = held
+    if !held {
+      try? FileManager.default.removeItem(at: Self.flag)
+    } else if !FileManager.default.fileExists(atPath: Self.flag.path) {
       try? FileManager.default.createDirectory(at: Self.flag.deletingLastPathComponent(), withIntermediateDirectories: true)
       FileManager.default.createFile(atPath: Self.flag.path, contents: nil)
     }
-    guard loop == .none else { return }
-    loop = .asking
-    let ask = Process()
-    ask.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    ask.arguments = ["-e", "on run argv", "-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges", "-e", "end run",
-                     Self.command(pid: getpid(), flag: Self.flag.path), String(app: "Bamyanggang keeps this Mac awake with its lid closed while the server runs.")]
-    ask.terminationHandler = { done in
-      let started = done.terminationStatus == 0
-      Task { @MainActor in
-        self.loop = started ? .running : .none
-        if !started { refused() }
-      }
+    guard on, !isAsking else { return }
+    if let loop {
+      if kill(loop, 0) != 0, errno == ESRCH { (self.loop, isHeld) = (nil, false); off() }
+      return
     }
-    do { try ask.run() } catch { loop = .none; refused() }
+    isAsking = true
+    Self.asAdministrator(Self.command(pid: getpid(), flag: Self.flag.path), String(app: "Bamyanggang keeps this Mac awake with its lid closed while the server runs.")) { said in
+      self.isAsking = false
+      self.loop = said.map { pid_t($0) ?? 0 }
+      if self.loop == nil { off() }
+    }
   }
 
-  /// The loop, as one line for a shell. It ends with the process `pid`, however that ends, and lets the Mac sleep again if it had kept it awake.
+  /// For `isStuck`.
+  func letSleep(then done: @escaping @MainActor () -> Void) {
+    guard !isAsking else { return }
+    isAsking = true
+    Self.asAdministrator("/usr/bin/pmset -a disablesleep 0", String(app: "Bamyanggang lets this Mac sleep again.")) { _ in
+      self.isAsking = false
+      done()
+    }
+  }
+
+  /// Runs `command` as root, after macOS has asked for a password. What it prints, or nil if it didn't run.
+  private static func asAdministrator(_ command: String, _ prompt: String, then done: @escaping @MainActor (String?) -> Void) {
+    let ask = Process(), output = Pipe()
+    ask.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    ask.arguments = ["-e", "on run argv", "-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges", "-e", "end run", command, prompt]
+    ask.standardOutput = output
+    ask.terminationHandler = { ended in
+      let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+      let worked = ended.terminationStatus == 0
+      Task { @MainActor in done(worked ? said : nil) }
+    }
+    do { try ask.run() } catch { done(nil) }
+  }
+
+  /// The loop, as one line for a shell, which prints the loop's process ID. It ends with the process `pid`, however that ends, and lets the Mac sleep
+  /// again if `flag` had been there. Another process with the same ID has another start time; read in UTC, as the Mac's time zone changes on the road.
   nonisolated static func command(pid: Int32, flag: String, pmset: String = "/usr/bin/pmset") -> String {
     func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
     let loop = """
-      born() { /bin/ps -o lstart= -p \(pid); }; app=$(born); on=; \
-      off() { [ -z "$on" ] || \(pmset) -a disablesleep 0; on=; }; trap 'off; exit' TERM INT HUP; \
-      while [ -n "$app" ] && [ "$(born)" = "$app" ]; do \
+      app=; on=; off() { [ -z "$on" ] || \(pmset) -a disablesleep 0; on=; }; trap off EXIT; trap exit TERM INT HUP; \
+      while kill -0 \(pid) 2> /dev/null; do \
+      born=$(TZ=UTC LC_ALL=C /bin/ps -o lstart= -p \(pid)); [ -n "$app" ] || app=$born; [ -z "$born" ] || [ "$born" = "$app" ] || break; \
       if [ -e \(quoted(flag)) ]; then on=1; \(pmset) -g | /usr/bin/grep -q 'SleepDisabled[[:space:]]*1' || \(pmset) -a disablesleep 1; else off; fi; \
-      /bin/sleep 2; done; off
+      /bin/sleep 2 & wait; done
       """
-    return "/bin/sh -c \(quoted(loop)) > /dev/null 2>&1 &"
+    return "/bin/sh -c \(quoted(loop)) > /dev/null 2>&1 & echo $!"
   }
 }

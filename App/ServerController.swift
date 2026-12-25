@@ -65,8 +65,11 @@ final class ServerController {
       updatePower()
     }
   }
-  /// The Mac is set not to sleep at all now, by the switch above or by someone's `pmset disablesleep`.
-  private(set) var isSleepDisabled = LidHold.isSleepDisabled
+  /// Whether that is so now.
+  private(set) var isAwakeClosed = false
+  /// The Mac is set not to sleep, but not by the switch (see `LidHold.isStuck`).
+  private(set) var isSleepStuck = false
+  var isAskingForPassword: Bool { lidHold.isAsking }
 
   private var serverTask: Task<Void, Never>?
   private var pollTask: Task<Void, Never>?
@@ -250,10 +253,17 @@ final class ServerController {
 
   private func updatePower() {
     let power = PowerSource.current
-    let awake = isRunning && (isDriving || !power.isLow)
+    // the comma can be gone for a while in the middle of a drive
+    let awake = isRunning && (!power.isLow || status.lastRequest.map { Date().timeIntervalSince($0) < 300 } ?? false)
     sleepAssertion.isHeld = preventSleep && awake
-    lidHold.set(staysAwakeClosed && awake) { [weak self] in self?.staysAwakeClosed = false }
+    lidHold.set(on: staysAwakeClosed && isRunning, held: staysAwakeClosed && awake && !power.isEmpty) { [weak self] in self?.staysAwakeClosed = false }
     if holdsOffAnalysis, isDriving, power.isExternal { inUse.declare("bamyanggang is serving the driving model") } else { inUse.end() }
-    isSleepDisabled = LidHold.isSleepDisabled
+    isSleepStuck = lidHold.isStuck
+    isAwakeClosed = LidHold.isSleepDisabled && lidHold.isHeld
+  }
+
+  /// For `isSleepStuck`; it takes the password.
+  func letSleep() {
+    lidHold.letSleep { [weak self] in self?.updatePower() }
   }
 }

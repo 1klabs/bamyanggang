@@ -240,7 +240,10 @@ make serve ARGS="--model Models/springbock-coreml"
 Mac app (menu bar + dashboard): start/stop, port, LAN addresses to type into the comma,
 live session/latency stats, and an idle-sleep assertion while the server runs. **Stay Awake with the Lid Closed**, in its menu and in Settings → General, keeps
 a closed Mac awake too. macOS lets only an administrator do that, so it asks for a password once each time the app opens (`LidHold` in
-`App/SleepAssertion.swift`). It ends when the server stops or the app quits, and at 10% battery unless frames are coming in.
+`App/SleepAssertion.swift`). It ends when the server stops or the app quits. On battery, both end at 10% once no frame has
+come for five minutes, and the switch at 3% in any case. macOS keeps the setting it uses (`pmset disablesleep`) on disk: if the Mac loses its power or
+crashes meanwhile, it doesn't sleep after that either, and the app offers to end that, in the menu and in Settings → General. The switch also ends a
+`pmset disablesleep 1` of your own.
 
 It is in English or Korean: in the Mac's language, or in the one chosen in Settings → General, which it changes to at once, with the server running on.
 The Korean texts are in `App/Localizable.xcstrings`; states (Serving, Idle) and names (Neural Engine) stay as they are. A text that code makes as a

@@ -362,16 +362,6 @@
         }
       }
     },
-    "Asks for an administrator's password each time the app opens." : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "앱을 열 때마다 관리자 암호를 한 번 묻습니다."
-          }
-        }
-      }
-    },
     "Asks GitHub, which sees this Mac's IP address. Nightly builds are not checked." : {
       "localizations" : {
         "ko" : {
@@ -411,6 +401,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Bamyanggang: 서버가 켜져 있는 동안 덮개를 닫아도 잠자지 않게 합니다."
+          }
+        }
+      }
+    },
+    "Bamyanggang lets this Mac sleep again." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bamyanggang: 이 Mac이 다시 잠자게 합니다."
           }
         }
       }
@@ -861,12 +861,12 @@
         }
       }
     },
-    "In effect: closing the lid doesn't sleep this Mac." : {
+    "In effect until the server stops or the battery runs low." : {
       "localizations" : {
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "적용 중: 덮개를 닫아도 잠자지 않습니다."
+            "value" : "적용 중: 서버를 끄거나 배터리가 부족해질 때까지 유지됩니다."
           }
         }
       }
@@ -987,6 +987,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "지연 시간(ms)"
+          }
+        }
+      }
+    },
+    "Let It Sleep…" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다시 잠자게 하기…"
+          }
+        }
+      }
+    },
+    "Let This Mac Sleep Again…" : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac이 다시 잠자게 하기…"
           }
         }
       }
@@ -1250,6 +1270,16 @@
         }
       }
     },
+    "Off, closing the lid puts this Mac to sleep. On, the app asks for a password each time it opens." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "끄면 덮개를 닫을 때 Mac이 잠자고, 켜면 앱을 열 때마다 암호를 묻습니다."
+          }
+        }
+      }
+    },
     "On this Mac" : {
       "localizations" : {
         "ko" : {
@@ -1321,7 +1351,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "서버가 켜져 있으면 잠자지 않기"
+            "value" : "서버가 켜져 있는 동안 자동으로 잠자지 않게 하기"
           }
         }
       }
@@ -1675,12 +1705,12 @@
         }
       }
     },
-    "Takes effect while the server runs." : {
+    "Takes effect while the server runs and the battery isn't low." : {
       "localizations" : {
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "서버가 켜져 있을 때 적용됩니다."
+            "value" : "서버가 켜져 있고 배터리가 충분할 때 적용됩니다."
           }
         }
       }
@@ -1825,12 +1855,12 @@
         }
       }
     },
-    "This Mac doesn't sleep now, even with this off. Turning it on and off ends that." : {
+    "This Mac doesn't sleep now, whatever this switch says." : {
       "localizations" : {
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "지금은 꺼져 있어도 Mac이 잠자지 않습니다. 켰다가 끄면 풀립니다."
+            "value" : "지금은 이 스위치와 상관없이 Mac이 잠자지 않습니다."
           }
         }
       }
@@ -2020,7 +2050,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "유선: Comma에 USB 이더넷 어댑터를 꽂아 연결하고, lan gpu에서 usb network를 켜고 server는 비워 두세요. Wi-Fi: 위 주소 중 하나를 server에 입력하세요."
+            "value" : "유선: Comma에 USB 이더넷 어댑터를 꽂고 이더넷 케이블로 이 Mac에 연결한 뒤, Comma의 Settings → lan gpu에서 usb network를 켜고 server는 비워 두세요. Comma가 이 Mac을 알아서 찾습니다. Wi-Fi: 위 주소 중 하나를 server에 입력하세요."
           }
         }
       }
@@ -2030,7 +2060,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "유선: Comma에 USB 이더넷 어댑터를 꽂아 연결하고, lan gpu에서 usb network를 켜고 server는 비워 두세요. Wi-Fi: 위 주소 중 하나를 server에 입력하세요."
+            "value" : "유선: Comma에 USB 이더넷 어댑터를 꽂고 이더넷 케이블로 이 Mac에 연결한 뒤, Comma의 Settings → lan gpu에서 usb network를 켜고 server는 비워 두세요. Wi-Fi: 위 주소 중 하나를 server에 입력하세요."
           }
         }
       }

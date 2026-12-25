@@ -24,7 +24,8 @@ struct SettingsView: View {
         NetworkPane(server: server)
       }
     }
-    .frame(width: 680, height: 600)  // General whole, in either language
+    // General whole, in either language, or what a small screen has room for
+    .frame(width: 680, height: min(600, (NSScreen.main?.visibleFrame.height ?? 900) - 100))
   }
 }
 
@@ -38,13 +39,10 @@ private struct GeneralPane: View {
   @State private var loginError: String?
 
   private var lidNote: String {
-    switch (server.staysAwakeClosed, server.isSleepDisabled) {
-    case (true, true): String(app: "In effect: closing the lid doesn't sleep this Mac.")
-    case (true, false) where server.isRunning: String(app: "Takes effect once you enter an administrator's password.")
-    case (true, false): String(app: "Takes effect while the server runs.")
-    case (false, true): String(app: "This Mac doesn't sleep now, even with this off. Turning it on and off ends that.")
-    case (false, false): String(app: "Asks for an administrator's password each time the app opens.")
-    }
+    if server.isSleepStuck { return String(app: "This Mac doesn't sleep now, whatever this switch says.") }
+    if !server.staysAwakeClosed { return String(app: "Off, closing the lid puts this Mac to sleep. On, the app asks for a password each time it opens.") }
+    if server.isAskingForPassword { return String(app: "Takes effect once you enter an administrator's password.") }
+    return server.isAwakeClosed ? String(app: "In effect until the server stops or the battery runs low.") : String(app: "Takes effect while the server runs and the battery isn't low.")
   }
 
   var body: some View {
@@ -79,7 +77,13 @@ private struct GeneralPane: View {
         Toggle("Prevent idle sleep while the server runs", isOn: $server.preventSleep)
         Toggle("Stay awake with the lid closed", isOn: $server.staysAwakeClosed)
       } footer: {
-        Text(lidNote)
+        HStack(alignment: .firstTextBaseline) {
+          Text(lidNote)
+          if server.isSleepStuck {
+            Spacer()
+            Button("Let It Sleep…") { server.letSleep() }
+          }
+        }
       }
 
       Section {
