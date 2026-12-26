@@ -59,24 +59,47 @@ public final class Session {
   public private(set) var skippedFrames = 0
 
   public func step(_ frame: [String: Data], seq: Int?, start: Bool) throws -> StepResult {
+    try step(frame, seq: seq, start: start, outputRanges: nil)
+  }
+
+  /// Like `step(_:seq:start:)`, but when `outputRanges` is non-nil only returns the concatenated slices
+  /// while still verifying finiteness over the full output tensor (including hidden_state).
+  public func step(_ frame: [String: Data], seq: Int?, start: Bool, outputRanges: [Range<Int>]?) throws -> StepResult {
     if start { reset() }
     if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
     lastSeq = seq
 
-    let outputs: [Float], next: State
+    let outputs: [Float], next: State, nonFinite: Bool
     switch state {
     case .neural(let neural, let queues):
-      outputs = try BigStack.run { Result { try neural.step(frame, state: queues) } }.get()
+      let r = try BigStack.run { Result { try neural.stepRanges(frame, state: queues, ranges: outputRanges) } }.get()
+      outputs = r.outputs
+      nonFinite = r.nonFinite
       next = state
     case .mlx(let arrays):
       let feeds = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, MLXArray(frame[$0.name]!, $0.shape, dtype: DrivingModel.dtype($0.dtype))) })
       let (out, new) = model.step(feeds, state: arrays)
       eval([out] + new)
-      outputs = out.asType(.float32).asArray(Float.self)
+      let all = out.asType(.float32).asArray(Float.self)
+      if all.allSatisfy(\.isFinite) {
+        if let outputRanges {
+          let total = outputRanges.reduce(0) { $0 + $1.count }
+          var sliced = [Float]()
+          sliced.reserveCapacity(total)
+          for r in outputRanges { sliced.append(contentsOf: all[r]) }
+          outputs = sliced
+        } else {
+          outputs = all
+        }
+        nonFinite = false
+      } else {
+        outputs = []
+        nonFinite = true
+      }
       next = .mlx(new)
     }
 
-    guard outputs.allSatisfy(\.isFinite) else {
+    guard !nonFinite else {
       // A poisoned feature queue would propagate forever; start over.
       reset()  // keeps lastSeq: the next frame runs at once, on an empty history
       return StepResult(outputs: [], historyFrames: 0, nonFinite: true)

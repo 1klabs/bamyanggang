@@ -252,10 +252,11 @@ public struct DecodedInferRequest: Sendable {
   public static func decode(body: Data, headerLength: Int?) throws -> DecodedInferRequest {
     let split = headerLength ?? body.count
     guard split >= 0, split <= body.count else { throw InferError.badHeaderLength(split, bodySize: body.count) }
-    let request = try JSONDecoder().decode(InferRequest.self, from: body.prefix(split))
+    let headerSlice = body[body.startIndex..<(body.startIndex + split)]
+    let request = try Self.decodeHeader(headerSlice)
 
     var offset = body.startIndex + split
-    var tensors: [String: Data] = [:]
+    var tensors: [String: Data] = Dictionary(minimumCapacity: request.inputs.count)
     for input in request.inputs {
       guard tensors[input.name] == nil else { throw InferError.duplicateInput(input.name) }
       var expected = input.datatype.byteSize
@@ -268,7 +269,8 @@ public struct DecodedInferRequest: Sendable {
         guard size == expected, size <= body.endIndex - offset else {
           throw InferError.binarySizeMismatch(name: input.name, expected: expected, got: min(size, body.endIndex - offset))
         }
-        tensors[input.name] = Data(body[offset..<offset + size])
+        // Zero-copy CoW slice into `body` (all consumers read via withUnsafeBytes / relative indices).
+        tensors[input.name] = body[offset..<(offset + size)]
         offset += size
       } else if let values = input.data {
         tensors[input.name] = try Self.pack(values, as: input.datatype, name: input.name, expected: expected)
@@ -278,6 +280,120 @@ public struct DecodedInferRequest: Sendable {
     }
     guard offset == body.endIndex else { throw InferError.trailingBytes(body.endIndex - offset) }
     return DecodedInferRequest(request: request, tensors: tensors)
+  }
+
+  /// Fast-path JSON header decoder avoiding Codable's per-parameter throw/catch cascade in `Parameter.init(from:)`.
+  /// Falls back to `JSONDecoder` on unexpected shapes so error types (`DecodingError`) remain identical.
+  private static func decodeHeader(_ data: Data) throws -> InferRequest {
+    guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let rawInputs = obj["inputs"] as? [[String: Any]] else {
+      return try Self.threadDecoder().decode(InferRequest.self, from: data)
+    }
+    func parseParams(_ raw: Any?) -> Parameters? {
+      guard let dict = raw as? [String: Any] else { return nil }
+      var out: Parameters = Dictionary(minimumCapacity: dict.count)
+      for (k, v) in dict {
+        if let s = v as? String {
+          out[k] = .string(s)
+        } else if let n = v as? NSNumber {
+          if CFGetTypeID(n) == CFBooleanGetTypeID() {
+            out[k] = .bool(n.boolValue)
+          } else {
+            let d = n.doubleValue
+            let i = n.intValue
+            if Double(i) == d, n.stringValue.firstIndex(of: ".") == nil, n.stringValue.firstIndex(of: "e") == nil, n.stringValue.firstIndex(of: "E") == nil {
+              out[k] = .int(i)
+            } else {
+              out[k] = .double(d)
+            }
+          }
+        } else {
+          return nil
+        }
+      }
+      return out
+    }
+    let id: String?
+    if let rawId = obj["id"] {
+      if rawId is NSNull { id = nil }
+      else if let s = rawId as? String { id = s }
+      else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+    } else {
+      id = nil
+    }
+    let params: Parameters?
+    if let rawP = obj["parameters"], !(rawP is NSNull) {
+      guard let parsed = parseParams(rawP) else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+      params = parsed
+    } else {
+      params = nil
+    }
+    var inputs: [InferInputTensor] = []
+    inputs.reserveCapacity(rawInputs.count)
+    for item in rawInputs {
+      guard let name = item["name"] as? String,
+            let dtStr = item["datatype"] as? String,
+            let dt = Datatype(rawValue: dtStr),
+            let rawShape = item["shape"] as? [NSNumber] else {
+        return try Self.threadDecoder().decode(InferRequest.self, from: data)
+      }
+      var shape: [Int] = []
+      shape.reserveCapacity(rawShape.count)
+      for s in rawShape {
+        if CFGetTypeID(s) == CFBooleanGetTypeID() { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+        shape.append(s.intValue)
+      }
+      let p: Parameters?
+      if let rawP = item["parameters"], !(rawP is NSNull) {
+        guard let parsed = parseParams(rawP) else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+        p = parsed
+      } else {
+        p = nil
+      }
+      let vals: [Double]?
+      if let rawD = item["data"], !(rawD is NSNull) {
+        guard let arr = rawD as? [NSNumber] else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+        var doubles: [Double] = []
+        doubles.reserveCapacity(arr.count)
+        for v in arr {
+          if CFGetTypeID(v) == CFBooleanGetTypeID() { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+          doubles.append(v.doubleValue)
+        }
+        vals = doubles
+      } else {
+        vals = nil
+      }
+      inputs.append(InferInputTensor(name: name, shape: shape, datatype: dt, parameters: p, data: vals))
+    }
+    let outputs: [RequestedOutput]?
+    if let rawOuts = obj["outputs"], !(rawOuts is NSNull) {
+      guard let arr = rawOuts as? [[String: Any]] else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+      var list: [RequestedOutput] = []
+      list.reserveCapacity(arr.count)
+      for item in arr {
+        guard let name = item["name"] as? String else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+        let p: Parameters?
+        if let rawP = item["parameters"], !(rawP is NSNull) {
+          guard let parsed = parseParams(rawP) else { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+          p = parsed
+        } else {
+          p = nil
+        }
+        list.append(RequestedOutput(name: name, parameters: p))
+      }
+      outputs = list
+    } else {
+      outputs = nil
+    }
+    return InferRequest(id: id, parameters: params, inputs: inputs, outputs: outputs)
+  }
+
+  private static func threadDecoder() -> JSONDecoder {
+    let key = "bamyanggang.oip.jsonDecoder"
+    if let existing = Thread.current.threadDictionary[key] as? JSONDecoder { return existing }
+    let created = JSONDecoder()
+    Thread.current.threadDictionary[key] = created
+    return created
   }
 
   private static func pack(_ values: [Double], as type: Datatype, name: String, expected: Int) throws -> Data {
@@ -334,16 +450,100 @@ public enum InferResponseEncoder {
   /// Returns (body, headerLength). headerLength is nil when everything is inline JSON.
   public static func encode(_ response: InferResponse, binary: [String: [Float]]) throws -> (Data, Int?) {
     var response = response
-    var payload = Data()
+    var binaryBytes = 0
+    var binarySlices: [[Float]] = []
     for (i, out) in response.outputs.enumerated() {
       guard let values = binary[out.name] else { continue }
       var params = out.parameters ?? [:]
       params["binary_data_size"] = .int(values.count * 4)
       response.outputs[i].parameters = params
       response.outputs[i].data = nil
-      values.withUnsafeBufferPointer { payload.append(Data(buffer: $0)) }  // host is little-endian (arm64)
+      binaryBytes += values.count * 4
+      binarySlices.append(values)
     }
-    let header = try JSONEncoder().encode(response)
-    return payload.isEmpty ? (header, nil) : (header + payload, header.count)
+    let header = try Self.threadEncoder().encode(response)
+    guard binaryBytes > 0 else { return (header, nil) }
+    var out = Data(capacity: header.count + binaryBytes)
+    out.append(header)
+    for values in binarySlices {
+      values.withUnsafeBytes { raw in
+        if let base = raw.baseAddress {
+          out.append(base.assumingMemoryBound(to: UInt8.self), count: raw.count)
+        }
+      }
+    }
+    return (out, header.count)
+  }
+
+  /// Fast-path encoder for the single binary FP32 driving output response: constructs the compact KServe v2 JSON
+  /// header directly without `JSONEncoder` reflection overhead.
+  public static func encodeDrivingBinaryHeader(
+    modelName: String,
+    id: String?,
+    historyFrames: Int,
+    nonFinite: Bool,
+    inferUs: Int,
+    arriveUs: Int,
+    outputCount: Int
+  ) -> String {
+    var s = String()
+    s.reserveCapacity(256)
+    s += "{\"model_name\":"
+    appendJSONString(modelName, to: &s)
+    if let id {
+      s += ",\"id\":"
+      appendJSONString(id, to: &s)
+    }
+    s += ",\"parameters\":{\"history_frames\":"
+    s += String(historyFrames)
+    s += ",\"non_finite\":"
+    s += nonFinite ? "true" : "false"
+    s += ",\"infer_us\":"
+    s += String(inferUs)
+    s += ",\"arrive_us\":"
+    s += String(arriveUs)
+    s += "},\"outputs\":[{\"name\":\"outputs\",\"shape\":[1,"
+    s += String(outputCount)
+    s += "],\"datatype\":\"FP32\""
+    if outputCount > 0 {
+      s += ",\"parameters\":{\"binary_data_size\":"
+      s += String(outputCount * 4)
+      s += "}"
+    } else {
+      s += ",\"parameters\":{\"binary_data_size\":0}"
+    }
+    s += "}]}"
+    return s
+  }
+
+  private static func appendJSONString(_ value: String, to out: inout String) {
+    out.append("\"")
+    for scalar in value.unicodeScalars {
+      switch scalar.value {
+      case 0x22: out += "\\\""
+      case 0x5C: out += "\\\\"
+      case 0x08: out += "\\b"
+      case 0x0C: out += "\\f"
+      case 0x0A: out += "\\n"
+      case 0x0D: out += "\\r"
+      case 0x09: out += "\\t"
+      case 0x00..<0x20:
+        let hex = String(scalar.value, radix: 16, uppercase: false)
+        out += "\\u"
+        for _ in 0..<(4 - hex.count) { out.append("0") }
+        out += hex
+      default:
+        out.unicodeScalars.append(scalar)
+      }
+    }
+    out.append("\"")
+  }
+
+  private static func threadEncoder() -> JSONEncoder {
+    let key = "bamyanggang.oip.jsonEncoder"
+    if let existing = Thread.current.threadDictionary[key] as? JSONEncoder { return existing }
+    let created = JSONEncoder()
+    Thread.current.threadDictionary[key] = created
+    return created
   }
 }

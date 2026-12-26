@@ -2,6 +2,7 @@ import CoreML
 import CryptoKit
 import Foundation
 import os
+import Synchronization
 
 /// A big model on the Neural Engine, through a Core ML model made by tools/coreml/convert.py: a folder with `graph.json` and
 /// `neural.mlmodelc`. Everything but the queues is in that model. It leaves the GPU alone and draws far less power than it, and
@@ -25,13 +26,16 @@ public final class NeuralModel {
     var images = [Float16](repeating: 0, count: 5 * NeuralModel.imageCount)       // 5 slots of [2, 6, 128, 256]
     var features = [Float16](repeating: 0, count: 128 * NeuralModel.featureCount) // 128 slots of [32, 512]
     var desire = [Float](repeating: 0, count: 132 * 8)
+    var desireHead = 0
+    var conditionGroups = [Float16](repeating: 0, count: 33 * 8)
     var frame = 0
   }
 
   static let imageCount = 2 * 6 * 128 * 256, featureCount = 16384, outputCount = 18452
   private let model: MLModel
-  private let images, history, condition: MLMultiArray
+  private let images, history, condition, outputBacking: MLMultiArray
   private let input: MLDictionaryFeatureProvider
+  private let predictOptions: MLPredictionOptions
   /// From here on the conditioning values overflow half precision in the graph, and MLX's outputs aren't numbers. The Neural Engine
   /// hides that, and NaN as well, and answers with something that looks fine. So the inputs are checked instead.
   private let conditionLimit: Float
@@ -56,8 +60,16 @@ public final class NeuralModel {
       guard a.strides.map(\.intValue) == shape.indices.map({ shape[($0 + 1)...].reduce(1, *) }) else { throw NeuralError.unsupported("Core ML array layout") }
       return a
     }
-    (images, history, condition) = (try array([1, 24, 128, 256]), try array([1, 8, 32, 512]), try array([1, 9, 204]))
+    (images, history, condition, outputBacking) = (
+      try array([1, 24, 128, 256]),
+      try array([1, 8, 32, 512]),
+      try array([1, 9, 204]),
+      try array([1, Self.outputCount])
+    )
     input = try MLDictionaryFeatureProvider(dictionary: ["images": images, "history": history, "condition": condition])
+    let opts = MLPredictionOptions()
+    opts.outputBackings = ["outputs": outputBacking]
+    predictOptions = opts
   }
 
   /// Slower than this, the Neural Engine isn't what runs the model: Core ML falls back to the CPU without saying so when the engine's
@@ -81,72 +93,242 @@ public final class NeuralModel {
   }
 
   func step(_ frame: [String: Data], state: State) throws -> [Float] {
-    usesCompanion ? try companion.during { try run(frame, state) } : try run(frame, state)
+    let r = try stepRanges(frame, state: state, ranges: nil)
+    return r.nonFinite ? [Float](repeating: .nan, count: Self.outputCount) : r.outputs
   }
 
-  private func run(_ frame: [String: Data], _ state: State) throws -> [Float] {
+  /// Runs one step and converts only `ranges` (when non-nil) from Float16 to Float32, while still verifying
+  /// finiteness across the entire 18,452-element output vector in Float16 bit-space.
+  func stepRanges(_ frame: [String: Data], state: State, ranges: [Range<Int>]?) throws -> (outputs: [Float], nonFinite: Bool) {
+    usesCompanion ? try companion.during { try run(frame, state, ranges: ranges) } : try run(frame, state, ranges: ranges)
+  }
+
+  private func run(_ frame: [String: Data], _ state: State, ranges: [Range<Int>]?) throws -> (outputs: [Float], nonFinite: Bool) {
     guard let image = frame["new_img"], image.count == Self.imageCount else { throw NeuralError.unsupported("no input new_img") }
-    let desire = try Self.floats(frame, "desire", 8), traffic = try Self.floats(frame, "traffic_convention", 2), action = try Self.floats(frame, "action_t", 2)
+    guard let desireData = frame["desire"], desireData.count == 32 else { throw NeuralError.unsupported("no input desire") }
+    guard let trafficData = frame["traffic_convention"], trafficData.count == 8 else { throw NeuralError.unsupported("no input traffic_convention") }
+    guard let actionData = frame["action_t"], actionData.count == 8 else { throw NeuralError.unsupported("no input action_t") }
     let t0 = Self.now()
     let n = state.frame, now = n % 5, old = (n + 1) % 5, camera = Self.imageCount / 2
     state.images.withUnsafeMutableBufferPointer { slots in
-      image.withUnsafeBytes { raw in
-        let from = raw.bindMemory(to: UInt8.self), to = slots.baseAddress! + now * Self.imageCount
-        for i in 0..<Self.imageCount { to[i] = Float16(from[i]) }
-      }
-      images.withUnsafeMutableBytes { raw, _ in
-        // per camera: the frame 4 before this one, then this one
-        for (k, slot) in [old, now, old, now].enumerated() {
-          memcpy(raw.baseAddress! + k * camera * 2, slots.baseAddress! + slot * Self.imageCount + k / 2 * camera, camera * 2)
+      let slotsBase = slots.baseAddress!
+      let nowBase = slotsBase + now * Self.imageCount
+      let oldBase = slotsBase + old * Self.imageCount
+      images.withUnsafeMutableBytes { imgRaw, _ in
+        let dst = imgRaw.bindMemory(to: Float16.self).baseAddress!
+        // Copy the two old-camera halves (`old` cam 0 -> slot 0, `old` cam 1 -> slot 2).
+        memcpy(dst, oldBase, camera * 2)
+        memcpy(dst + 2 * camera, oldBase + camera, camera * 2)
+        // Vectorized UInt8 -> Float16 directly into both `state.images[now]` and `images` slots 1 & 3,
+        // eliminating 786 KB of redundant memcpy.
+        image.withUnsafeBytes { raw in
+          let src = raw.bindMemory(to: UInt8.self).baseAddress!
+          Self.convertUInt8ToFloat16Dual(src: src, dstA: nowBase, dstB: dst + camera, count: camera)
+          Self.convertUInt8ToFloat16Dual(src: src + camera, dstA: nowBase + camera, dstB: dst + 3 * camera, count: camera)
         }
       }
     }
-    state.desire.removeFirst(8)
-    state.desire += desire
-    let usable = condition.withUnsafeMutableBytes { raw, _ in
-      let c = raw.bindMemory(to: Float16.self)
-      Self.writeCondition(c.baseAddress!, stride: 204, state.desire, traffic, action)
-      return (0..<9).allSatisfy { f in (0..<204).reduce(Float(0)) { $0 + abs(Float(c[f * 204 + $1])) } < conditionLimit }  // false for NaN
+    // O(1) ring buffer update for the 132 x 8 desire queue.
+    let head = state.desireHead
+    state.desire.withUnsafeMutableBufferPointer { q in
+      desireData.withUnsafeBytes { raw in
+        for j in 0..<8 {
+          q[head + j] = raw.loadUnaligned(fromByteOffset: 4 * j, as: Float.self)
+        }
+      }
     }
-    guard usable else { return [Float](repeating: .nan, count: Self.outputCount) }
+    let nextHead = head + 8 == 132 * 8 ? 0 : head + 8
+    state.desireHead = nextHead
+    let (t0v, t1v): (Float, Float) = trafficData.withUnsafeBytes {
+      ($0.loadUnaligned(fromByteOffset: 0, as: Float.self), $0.loadUnaligned(fromByteOffset: 4, as: Float.self))
+    }
+    let (a0v, a1v): (Float, Float) = actionData.withUnsafeBytes {
+      ($0.loadUnaligned(fromByteOffset: 0, as: Float.self), $0.loadUnaligned(fromByteOffset: 4, as: Float.self))
+    }
+    let usable = condition.withUnsafeMutableBytes { raw, _ in
+      let c = raw.bindMemory(to: Float16.self).baseAddress!
+      Self.writeConditionRing(c, stride: 204, queue: state.desire, head: nextHead, groups: &state.conditionGroups,
+                              traffic0: t0v, traffic1: t1v, action0: a0v, action1: a1v)
+      var ok = true
+      for f in 0..<9 {
+        var acc: Float = 0
+        let row = c + f * 204
+        for j in 0..<204 { acc += abs(Float(row[j])) }
+        if !(acc < conditionLimit) { ok = false; break }  // false for NaN too
+      }
+      return ok
+    }
+    guard usable else { return ([], true) }
     state.features.withUnsafeBytes { slots in
       history.withUnsafeMutableBytes { raw, _ in
-        for k in 0..<8 { memcpy(raw.baseAddress! + k * Self.featureCount * 2, slots.baseAddress! + (n + 96 + 4 * k) % 128 * Self.featureCount * 2, Self.featureCount * 2) }
+        let dstBase = raw.baseAddress!, srcBase = slots.baseAddress!
+        for k in 0..<8 {
+          memcpy(dstBase + k * Self.featureCount * 2, srcBase + ((n + 96 + 4 * k) % 128) * Self.featureCount * 2, Self.featureCount * 2)
+        }
       }
     }
 
     let t1 = Self.now()
-    guard let out = try caller.run({ [model, input] in try model.prediction(from: input) }).featureValue(for: "outputs")?.multiArrayValue, out.count == Self.outputCount, out.dataType == .float16,
-          out.strides.last == 1 else { throw NeuralError.unsupported("Core ML outputs") }
+    guard let out = try caller.run({ [model, input, predictOptions] in try model.prediction(from: input, options: predictOptions) })
+      .featureValue(for: "outputs")?.multiArrayValue,
+      out.count == Self.outputCount, out.dataType == .float16, out.strides.last == 1 else {
+      throw NeuralError.unsupported("Core ML outputs")
+    }
     let t2 = Self.now()
     defer { lastTimes = ((t1 - t0) * 1e3, (t2 - t1) * 1e3, (Self.now() - t2) * 1e3) }
     return out.withUnsafeBytes { raw in
-      let y = raw.bindMemory(to: Float16.self)
-      state.features.withUnsafeMutableBytes { _ = memcpy($0.baseAddress! + n % 128 * Self.featureCount * 2, raw.baseAddress! + 2066 * 2, Self.featureCount * 2) }
+      let bitsPtr = raw.bindMemory(to: UInt16.self).baseAddress!
+      guard Self.allFiniteFloat16(bitsPtr, count: Self.outputCount) else {
+        return ([], true)
+      }
+      state.features.withUnsafeMutableBytes {
+        _ = memcpy($0.baseAddress! + (n % 128) * Self.featureCount * 2, raw.baseAddress! + 2066 * 2, Self.featureCount * 2)
+      }
       state.frame = n + 1
-      return (0..<Self.outputCount).map { Float(y[$0]) }
+      let y = raw.bindMemory(to: Float16.self).baseAddress!
+      if let ranges {
+        let total = ranges.reduce(0) { $0 + $1.count }
+        let result = [Float](unsafeUninitializedCapacity: total) { buf, initializedCount in
+          var outIdx = 0
+          for r in ranges {
+            Self.convertFloat16ToFloat32(src: y + r.lowerBound, dst: buf.baseAddress! + outIdx, count: r.count)
+            outIdx += r.count
+          }
+          initializedCount = total
+        }
+        return (result, false)
+      } else {
+        let result = [Float](unsafeUninitializedCapacity: Self.outputCount) { buf, initializedCount in
+          Self.convertFloat16ToFloat32(src: y, dst: buf.baseAddress!, count: Self.outputCount)
+          initializedCount = Self.outputCount
+        }
+        return (result, false)
+      }
     }
   }
 
   private static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
 
-  private static func floats(_ frame: [String: Data], _ name: String, _ count: Int) throws -> [Float] {
-    guard let d = frame[name], d.count == 4 * count else { throw NeuralError.unsupported("no input \(name)") }
-    return d.withUnsafeBytes { raw in (0..<count).map { raw.loadUnaligned(fromByteOffset: 4 * $0, as: Float.self) } }
+  /// SIMD vectorized UInt8 -> Float16 written to two destinations in a single pass.
+  @inline(__always)
+  static func convertUInt8ToFloat16Dual(
+    src: UnsafePointer<UInt8>,
+    dstA: UnsafeMutablePointer<Float16>,
+    dstB: UnsafeMutablePointer<Float16>,
+    count: Int
+  ) {
+    var i = 0
+    let simdEnd = count & ~15
+    while i < simdEnd {
+      let lo8 = SIMD8<UInt8>(
+        src[i], src[i + 1], src[i + 2], src[i + 3],
+        src[i + 4], src[i + 5], src[i + 6], src[i + 7]
+      )
+      let hi8 = SIMD8<UInt8>(
+        src[i + 8], src[i + 9], src[i + 10], src[i + 11],
+        src[i + 12], src[i + 13], src[i + 14], src[i + 15]
+      )
+      let fLo = SIMD8<Float16>(lo8)
+      let fHi = SIMD8<Float16>(hi8)
+      UnsafeMutableRawPointer(dstA + i).storeBytes(of: fLo, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstA + i + 8).storeBytes(of: fHi, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstB + i).storeBytes(of: fLo, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstB + i + 8).storeBytes(of: fHi, as: SIMD8<Float16>.self)
+      i += 16
+    }
+    while i < count {
+      let v = Float16(src[i])
+      dstA[i] = v
+      dstB[i] = v
+      i += 1
+    }
+  }
+
+  /// SIMD vectorized Float16 -> Float32 conversion.
+  @inline(__always)
+  static func convertFloat16ToFloat32(
+    src: UnsafePointer<Float16>,
+    dst: UnsafeMutablePointer<Float>,
+    count: Int
+  ) {
+    var i = 0
+    let simdEnd = count & ~7
+    while i < simdEnd {
+      let h = UnsafeRawPointer(src + i).loadUnaligned(as: SIMD8<Float16>.self)
+      let f = SIMD8<Float>(h)
+      UnsafeMutableRawPointer(dst + i).storeBytes(of: f, as: SIMD8<Float>.self)
+      i += 8
+    }
+    while i < count {
+      dst[i] = Float(src[i])
+      i += 1
+    }
+  }
+
+  /// IEEE-754 binary16 finiteness scan: a Float16 is NaN or +/-Inf iff `(bits & 0x7C00) == 0x7C00`.
+  @inline(__always)
+  static func allFiniteFloat16(_ ptr: UnsafePointer<UInt16>, count: Int) -> Bool {
+    let expMask = SIMD8<UInt16>(repeating: 0x7C00)
+    var i = 0
+    let simdEnd = count & ~7
+    while i < simdEnd {
+      let v = UnsafeRawPointer(ptr + i).loadUnaligned(as: SIMD8<UInt16>.self)
+      if any((v & expMask) .== expMask) { return false }
+      i += 8
+    }
+    while i < count {
+      if (ptr[i] & 0x7C00) == 0x7C00 { return false }
+      i += 1
+    }
+    return true
   }
 
   /// The graph's conditioning, [9, 204]: per history frame the largest desire of every 4 frames, 25 of them; then the traffic convention
   /// and the action delays.
   static func writeCondition(_ c: UnsafeMutablePointer<Float16>, stride: Int, _ q: [Float], _ traffic: [Float], _ actionT: [Float]) {
     var groups = [Float16](repeating: 0, count: 33 * 8)
+    writeConditionRing(c, stride: stride, queue: q, head: 0, groups: &groups,
+                       traffic0: traffic[0], traffic1: traffic[1], action0: actionT[0], action1: actionT[1])
+  }
+
+  static func writeConditionRing(
+    _ c: UnsafeMutablePointer<Float16>,
+    stride: Int,
+    queue q: [Float],
+    head: Int,
+    groups: inout [Float16],
+    traffic0: Float,
+    traffic1: Float,
+    action0: Float,
+    action1: Float
+  ) {
+    let cap = 132 * 8
     // the largest of four frames, and NaN if any of them is, as MLX's reduction has it
-    for g in 0..<33 { for j in 0..<8 {
-      groups[g * 8 + j] = Float16((1..<4).reduce(q[g * 32 + j]) { m, i in let v = q[(g * 4 + i) * 8 + j]; return m.isNaN || v.isNaN ? .nan : max(m, v) })
-    } }
-    for f in 0..<9 {
-      for k in 0..<25 { for j in 0..<8 { c[f * stride + k * 8 + j] = groups[(f + k) * 8 + j] } }
-      c[f * stride + 200] = Float16(traffic[0]); c[f * stride + 201] = Float16(traffic[1])
-      c[f * stride + 202] = Float16(actionT[0]); c[f * stride + 203] = Float16(actionT[1])
+    q.withUnsafeBufferPointer { qBuf in
+      let qp = qBuf.baseAddress!
+      groups.withUnsafeMutableBufferPointer { gBuf in
+        let gp = gBuf.baseAddress!
+        for g in 0..<33 {
+          let b0 = (head + g * 32) % cap
+          let b1 = b0 + 8 == cap ? 0 : b0 + 8
+          let b2 = b1 + 8 == cap ? 0 : b1 + 8
+          let b3 = b2 + 8 == cap ? 0 : b2 + 8
+          let gOff = g * 8
+          for j in 0..<8 {
+            let v0 = qp[b0 + j], v1 = qp[b1 + j], v2 = qp[b2 + j], v3 = qp[b3 + j]
+            let m01 = (v0.isNaN || v1.isNaN) ? Float.nan : max(v0, v1)
+            let m23 = (v2.isNaN || v3.isNaN) ? Float.nan : max(v2, v3)
+            gp[gOff + j] = Float16((m01.isNaN || m23.isNaN) ? Float.nan : max(m01, m23))
+          }
+        }
+        let t0 = Float16(traffic0), t1 = Float16(traffic1), a0 = Float16(action0), a1 = Float16(action1)
+        for f in 0..<9 {
+          let row = c + f * stride
+          memcpy(row, gp + f * 8, 200 * 2)
+          row[200] = t0; row[201] = t1
+          row[202] = a0; row[203] = a1
+        }
+      }
     }
   }
 }
@@ -170,7 +352,8 @@ enum NeuralError: LocalizedError, CustomStringConvertible {
 private final class Companion {
   private final class Signal: @unchecked Sendable {
     let wake = DispatchSemaphore(value: 0)
-    let state = OSAllocatedUnfairLock(initialState: (working: false, over: false))
+    /// 0 = idle, 1 = working, 2 = shutting down. Relaxed load in the spin loop avoids cache-line lock bouncing.
+    let mode = Atomic<UInt8>(0)
   }
   private let signal = Signal()
 
@@ -179,8 +362,8 @@ private final class Companion {
     let thread = Thread {
       while true {
         signal.wake.wait()
-        while signal.state.withLock({ $0.working }) {}
-        if signal.state.withLock({ $0.over }) { return }
+        while signal.mode.load(ordering: .relaxed) == 1 {}
+        if signal.mode.load(ordering: .acquiring) == 2 { return }
       }
     }
     thread.name = "neural engine companion"
@@ -189,14 +372,14 @@ private final class Companion {
   }
 
   deinit {
-    signal.state.withLock { $0 = (false, true) }
+    signal.mode.store(2, ordering: .releasing)
     signal.wake.signal()
   }
 
   func during<T>(_ body: () throws -> T) rethrows -> T {
-    signal.state.withLock { $0.working = true }
+    signal.mode.store(1, ordering: .releasing)
     signal.wake.signal()
-    defer { signal.state.withLock { $0.working = false } }
+    defer { signal.mode.store(0, ordering: .releasing) }
     return try body()
   }
 }

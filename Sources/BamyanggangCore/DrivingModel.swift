@@ -137,8 +137,10 @@ enum BigStack {
   }
 
   private final class Worker: @unchecked Sendable {
-    private let lock = NSCondition()
-    private var jobs: [(body: () -> Void, done: DispatchSemaphore)] = []
+    private let gate = DispatchSemaphore(value: 1)
+    private let go = DispatchSemaphore(value: 0)
+    private let done = DispatchSemaphore(value: 0)
+    private var job: (() -> Void)?
 
     init() {
       let thread = Thread { [unowned self] in self.loop() }
@@ -148,23 +150,18 @@ enum BigStack {
     }
 
     func perform(_ body: @escaping () -> Void) {
-      let done = DispatchSemaphore(value: 0)
-      lock.lock()
-      jobs.append((body, done))
-      lock.signal()
-      lock.unlock()
+      gate.wait()
+      job = body
+      go.signal()
       done.wait()
+      gate.signal()
     }
 
     private func loop() {
       while true {
-        lock.lock()
-        while jobs.isEmpty { lock.wait() }
-        var job: (body: () -> Void, done: DispatchSemaphore)? = jobs.removeFirst()
-        lock.unlock()
-        let done = job!.done
+        go.wait()
         // this thread never ends, so nothing autoreleased on it would either
-        autoreleasepool { job!.body() }
+        autoreleasepool { job?() }
         // let go of what the job captured before the caller goes on
         job = nil
         done.signal()

@@ -138,3 +138,31 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   data.replaceSubrange(10..<18, with: [UInt8](repeating: 0xFF, count: 8))  // requests, after version, flags, uptime
   #expect(throws: ServerStatus.CompactError.self) { try ServerStatus(compact: data) }
 }
+
+@Test func fastBinaryHeaderRoundTripsWithJSONDecoder() throws {
+  for id: String? in [nil, "42", "req-\"quote\"\\slash\nline"] {
+    for nonFinite in [false, true] {
+      let count = nonFinite ? 0 : 2068
+      let json = InferResponseEncoder.encodeDrivingBinaryHeader(
+        modelName: "driving_policy",
+        id: id,
+        historyFrames: nonFinite ? 0 : 17,
+        nonFinite: nonFinite,
+        inferUs: 12345,
+        arriveUs: 98,
+        outputCount: count
+      )
+      let decoded = try JSONDecoder().decode(InferResponse.self, from: Data(json.utf8))
+      #expect(decoded.modelName == "driving_policy")
+      #expect(decoded.id == id)
+      #expect(decoded.parameters?["history_frames"]?.int == (nonFinite ? 0 : 17))
+      #expect(decoded.parameters?["non_finite"]?.bool == nonFinite)
+      #expect(decoded.parameters?["infer_us"]?.int == 12345)
+      #expect(decoded.parameters?["arrive_us"]?.int == 98)
+      #expect(decoded.outputs.count == 1)
+      #expect(decoded.outputs[0].shape == [1, count])
+      #expect(decoded.outputs[0].datatype == .fp32)
+      #expect(decoded.outputs[0].parameters?["binary_data_size"]?.int == count * 4)
+    }
+  }
+}
