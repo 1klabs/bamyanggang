@@ -1,3 +1,5 @@
+import CoreML
+import CoreVideo
 import Foundation
 import MLX
 import Testing
@@ -152,4 +154,84 @@ import Testing
     let want = ((Float16(bytes[i]) - mean) / std).bitPattern
     #expect(a[i].bitPattern == want && b[i].bitPattern == want)
   }
+}
+
+/// The arrays shared with the Neural Engine: zeroed IOSurfaces, laid out the way they are filled and read.
+@Test(arguments: [
+  ([1, 24, 128, 256], [786432, 32768, 256, 1]),
+  ([1, 8, 32, 512], [131072, 16384, 512, 1]),
+  ([1, 9, 204], [2016, 224, 1]),
+  ([1, 16384], [16384, 1]),
+  ([1, 18452], [18464, 1]),
+]) func pixelBackedArrays(shape: [Int], strides: [Int]) throws {
+  let (array, buffer) = try #require(NeuralModel.makePixelBackedMultiArray(shape: shape))
+  #expect(CVPixelBufferGetIOSurface(buffer) != nil && array.pixelBuffer === buffer)
+  #expect(array.dataType == .float16 && array.count == shape.reduce(1, *))
+  #expect(array.shape.map(\.intValue) == shape && array.strides.map(\.intValue) == strides)
+  let bytes = CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer)
+  #expect(bytes == shape[0] * strides[0] * 2)
+  // zeros, the padding too
+  array.withUnsafeBytes { raw in #expect(raw.count == bytes && raw.allSatisfy { $0 == 0 }) }
+}
+
+@Test func pixelBackedArraysOfNoUsableShape() {
+  for shape in [[], [204], [1, 0], [0, 204]] { #expect(NeuralModel.makePixelBackedMultiArray(shape: shape) == nil) }
+}
+
+/// Padding between the rows changes nothing in them, isn't written to, and doesn't count for the limit.
+@Test(arguments: [Float16.nan, .infinity, 65504, 0]) func conditionRowsWithPadding(padding: Float16) {
+  var q = (0..<132 * 8).map { _ in Float.random(in: -3...3) }
+  func write(stride: Int) -> [Float16] {
+    var c = [Float16](repeating: padding, count: 9 * stride), groups = [Float16](repeating: 0, count: 33 * 8)
+    c.withUnsafeMutableBufferPointer {
+      NeuralModel.writeConditionRing($0.baseAddress!, stride: stride, queue: q, head: 40, groups: &groups,
+                                     traffic0: 1, traffic1: 0, action0: 0.25, action1: 0.4)
+    }
+    return c
+  }
+  func usable(_ c: [Float16], stride: Int, limit: Float) -> Bool {
+    c.withUnsafeBufferPointer { NeuralModel.conditionIsUsable($0.baseAddress!, stride: stride, limit: limit) }
+  }
+  let plain = write(stride: 204), padded = write(stride: 224)
+  for f in 0..<9 {
+    #expect((0..<204).allSatisfy { padded[f * 224 + $0].bitPattern == plain[f * 204 + $0].bitPattern })
+    #expect((204..<224).allSatisfy { padded[f * 224 + $0].bitPattern == padding.bitPattern })
+  }
+  // the largest row is the exact place where the answer changes
+  let largest = (0..<9).map { f in (0..<204).reduce(Float(0)) { $0 + abs(Float(plain[f * 204 + $1])) } }.max()!
+  for (c, stride) in [(plain, 204), (padded, 224)] {
+    #expect(!usable(c, stride: stride, limit: largest) && usable(c, stride: stride, limit: largest.nextUp))
+    // values that aren't usable are found at both ends of the first and the last row
+    for at in [0, 203, 8 * stride, 8 * stride + 203] {
+      for bad in [Float16.nan, .infinity, -.infinity] {
+        var copy = c
+        copy[at] = bad
+        #expect(!usable(copy, stride: stride, limit: largest.nextUp))
+      }
+    }
+  }
+  // a desire too large for half precision
+  q[500] = 1e9
+  #expect(!usable(write(stride: 204), stride: 204, limit: 1e6) && !usable(write(stride: 224), stride: 224, limit: 1e6))
+}
+
+/// Every byte value in every lane, every length of the tail, and nothing written past the end.
+@Test func inputNormLUTMatchesScalar() {
+  let mean = Float16(127.5), std = Float16(63.75), guardValue = Float16(-999)
+  let lut = (0..<256).map { (Float16($0) - mean) / std }
+  func check(_ bytes: [UInt8]) {
+    var a = [Float16](repeating: guardValue, count: bytes.count + 16), b = a
+    bytes.withUnsafeBufferPointer { s in
+      a.withUnsafeMutableBufferPointer { a in
+        b.withUnsafeMutableBufferPointer { b in
+          NeuralModel.convertUInt8ToFloat16DualLUT(src: s.baseAddress!, dstA: a.baseAddress!, dstB: b.baseAddress!, lut: lut, count: bytes.count)
+        }
+      }
+    }
+    let want = (bytes.map { lut[Int($0)] } + [Float16](repeating: guardValue, count: 16)).map(\.bitPattern)
+    #expect(a.map(\.bitPattern) == want && b.map(\.bitPattern) == want)
+  }
+  for lane in 0..<16 { check((0..<256).map { UInt8(($0 + lane) % 256) }) }
+  for count in 1...49 { check((0..<count).map { UInt8(($0 * 37 + 11) % 256) }) }
+  check((0..<263).map { UInt8($0 % 256) })
 }

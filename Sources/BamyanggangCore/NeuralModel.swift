@@ -1,4 +1,5 @@
 import CoreML
+import CoreVideo
 import CryptoKit
 import Foundation
 import os
@@ -38,6 +39,10 @@ public final class NeuralModel {
   static let imageCount = 2 * 6 * 128 * 256, featureCount = 16384, outputCount = 18452, sentCount = 2068
   private let model: MLModel
   private let images, history, condition: MLMultiArray
+  /// Elements from one row of `condition` to the next: 204, or more where an IOSurface pads its rows.
+  private let conditionRowStride: Int
+  /// The memory of the arrays Core ML shares with the Neural Engine, kept for as long as they are used.
+  private let pixelBuffers: [CVPixelBuffer]
   private let input: MLDictionaryFeatureProvider
   private let predictOptions: MLPredictionOptions
   /// True when the compiled model returns split `(sent_outputs [1, 2068] fp32, hidden_state [1, 16384] fp16)` directly.
@@ -58,6 +63,11 @@ public final class NeuralModel {
   init(directory: URL) throws {
     let configuration = MLModelConfiguration()
     configuration.computeUnits = .cpuAndNeuralEngine
+    // One shape, loaded once and run 20 times a second: a slower load is worth a faster prediction.
+    if #available(macOS 15.0, *) {
+      configuration.optimizationHints.reshapeFrequency = .infrequent
+      configuration.optimizationHints.specializationStrategy = .fastPrediction
+    }
     model = try MLModel(contentsOf: Self.file(in: directory), configuration: configuration)
     let meta = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String]
     guard let limit = meta?["condition_limit"].flatMap(Float.init) else {
@@ -81,25 +91,59 @@ public final class NeuralModel {
     func array(_ shape: [Int], _ dataType: MLMultiArrayDataType = .float16) throws -> MLMultiArray {
       let a = try MLMultiArray(shape: shape as [NSNumber], dataType: dataType)
       // filled below as plain memory
-      guard a.strides.map(\.intValue) == shape.indices.map({ shape[($0 + 1)...].reduce(1, *) }) else { throw NeuralError.unsupported("Core ML array layout") }
+      guard a.strides.map(\.intValue) == Self.contiguousStrides(shape) else { throw NeuralError.unsupported("Core ML array layout") }
+      return a
+    }
+    var buffers: [CVPixelBuffer] = []
+    /// A half-precision array the Neural Engine reads or writes in place, or a plain one where that can't be had. `paddedRows`: its user
+    /// goes by the strides; the others are filled and read as plain memory.
+    func shared(_ shape: [Int], paddedRows: Bool = false) throws -> MLMultiArray {
+      guard let (a, buffer) = Self.makePixelBackedMultiArray(shape: shape),
+        paddedRows || a.strides.map(\.intValue) == Self.contiguousStrides(shape) else { return try array(shape) }
+      buffers.append(buffer)
       return a
     }
     (images, history, condition) = (
-      try array([1, 24, 128, 256]),
-      try array([1, 8, 32, 512]),
-      try array([1, 9, 204])
+      try shared([1, 24, 128, 256]),
+      try shared([1, 8, 32, 512]),
+      try shared([1, 9, 204], paddedRows: true)
     )
+    conditionRowStride = condition.strides[1].intValue
     input = try MLDictionaryFeatureProvider(dictionary: ["images": images, "history": history, "condition": condition])
     let opts = MLPredictionOptions()
     if hasSplitOutputs {
       opts.outputBackings = [
-        "sent_outputs": try array([1, Self.sentCount], .float32),
-        "hidden_state": try array([1, Self.featureCount], .float16),
+        "sent_outputs": try array([1, Self.sentCount], .float32),  // made on the CPU, and there is no such pixel format for it
+        "hidden_state": try shared([1, Self.featureCount]),
       ]
     } else {
-      opts.outputBackings = ["outputs": try array([1, Self.outputCount], .float16)]
+      opts.outputBackings = ["outputs": try shared([1, Self.outputCount], paddedRows: true)]  // one row: the padding is after it
     }
+    pixelBuffers = buffers
     predictOptions = opts
+  }
+
+  static func contiguousStrides(_ shape: [Int]) -> [Int] { shape.indices.map { shape[($0 + 1)...].reduce(1, *) } }
+
+  /// A zeroed half-precision array in an IOSurface, which Core ML hands to the Neural Engine as it is instead of copying it. Rows (the last
+  /// dimension) are contiguous, and start at multiples of 64 bytes: between them there may be padding. nil if it can't be had that way.
+  static func makePixelBackedMultiArray(shape: [Int]) -> (MLMultiArray, CVPixelBuffer)? {
+    guard shape.count >= 2, shape.allSatisfy({ $0 > 0 }), let width = shape.last else { return nil }
+    let attributes: [CFString: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
+      kCVPixelBufferBytesPerRowAlignmentKey: 64,
+    ]
+    var created: CVPixelBuffer?
+    guard CVPixelBufferCreate(kCFAllocatorDefault, width, shape.dropLast().reduce(1, *), kCVPixelFormatType_OneComponent16Half,
+                              attributes as CFDictionary, &created) == kCVReturnSuccess,
+      let buffer = created, CVPixelBufferGetIOSurface(buffer) != nil else { return nil }
+    let array = MLMultiArray(pixelBuffer: buffer, shape: shape as [NSNumber])
+    let strides = array.strides.map(\.intValue), rowStride = strides[shape.count - 2]
+    guard array.dataType == .float16, array.count == shape.reduce(1, *), rowStride >= width,
+      strides == Self.contiguousStrides(shape.dropLast() + [rowStride]) else { return nil }
+    // the padding too: this is all of the surface's rows
+    array.withUnsafeMutableBytes { raw, _ in _ = memset(raw.baseAddress!, 0, raw.count) }
+    return (array, buffer)
   }
 
   func makeState() -> State { State(initialImageValue: initialImageValue) }
@@ -187,16 +231,9 @@ public final class NeuralModel {
     }
     let usable = condition.withUnsafeMutableBytes { raw, _ in
       let c = raw.bindMemory(to: Float16.self).baseAddress!
-      Self.writeConditionRing(c, stride: 204, queue: state.desire, head: nextHead, groups: &state.conditionGroups,
+      Self.writeConditionRing(c, stride: conditionRowStride, queue: state.desire, head: nextHead, groups: &state.conditionGroups,
                               traffic0: t0v, traffic1: t1v, action0: a0v, action1: a1v)
-      var ok = true
-      for f in 0..<9 {
-        var acc: Float = 0
-        let row = c + f * 204
-        for j in 0..<204 { acc += abs(Float(row[j])) }
-        if !(acc < conditionLimit) { ok = false; break }  // false for NaN too
-      }
-      return ok
+      return Self.conditionIsUsable(c, stride: conditionRowStride, limit: conditionLimit)
     }
     guard usable else { return ([], true) }
     state.features.withUnsafeBytes { slots in
@@ -361,15 +398,21 @@ public final class NeuralModel {
     count: Int
   ) {
     var i = 0
-    let end = count & ~7
-    while i < end {
-      let v = SIMD8<Float16>(
+    let simdEnd = count & ~15
+    while i < simdEnd {
+      let lo = SIMD8<Float16>(
         lut[Int(src[i])], lut[Int(src[i + 1])], lut[Int(src[i + 2])], lut[Int(src[i + 3])],
         lut[Int(src[i + 4])], lut[Int(src[i + 5])], lut[Int(src[i + 6])], lut[Int(src[i + 7])]
       )
-      UnsafeMutableRawPointer(dstA + i).storeBytes(of: v, as: SIMD8<Float16>.self)
-      UnsafeMutableRawPointer(dstB + i).storeBytes(of: v, as: SIMD8<Float16>.self)
-      i += 8
+      let hi = SIMD8<Float16>(
+        lut[Int(src[i + 8])], lut[Int(src[i + 9])], lut[Int(src[i + 10])], lut[Int(src[i + 11])],
+        lut[Int(src[i + 12])], lut[Int(src[i + 13])], lut[Int(src[i + 14])], lut[Int(src[i + 15])]
+      )
+      UnsafeMutableRawPointer(dstA + i).storeBytes(of: lo, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstA + i + 8).storeBytes(of: hi, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstB + i).storeBytes(of: lo, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstB + i + 8).storeBytes(of: hi, as: SIMD8<Float16>.self)
+      i += 16
     }
     while i < count {
       let v = lut[Int(src[i])]
@@ -422,6 +465,17 @@ public final class NeuralModel {
     var groups = [Float16](repeating: 0, count: 33 * 8)
     writeConditionRing(c, stride: stride, queue: q, head: 0, groups: &groups,
                        traffic0: traffic[0], traffic1: traffic[1], action0: actionT[0], action1: actionT[1])
+  }
+
+  /// Whether the magnitudes of each of the 9 rows add up to less than `limit`. Only the 204 values of a row count, not the padding after them.
+  static func conditionIsUsable(_ c: UnsafePointer<Float16>, stride: Int, limit: Float) -> Bool {
+    for f in 0..<9 {
+      var acc: Float = 0
+      let row = c + f * stride
+      for j in 0..<204 { acc += abs(Float(row[j])) }
+      if !(acc < limit) { return false }  // for NaN too
+    }
+    return true
   }
 
   static func writeConditionRing(
