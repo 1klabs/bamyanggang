@@ -158,8 +158,8 @@ Both versions as servers on the M2, one at a time in turns, with frames of a rea
 | A 150 ms job on the Neural Engine once a second | 21.2 ms, 200.5 ms, 4.5% | 22.6 ms, **36.8 ms, 0.3%** |
 | That, and 8 busy programs on the CPU | 23.1 ms, 219.6 ms, 4.8% | 23.7 ms, **34.9 ms, 0.2%** |
 
-The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. On a drive of 85 minutes with the M2 and v0.1.4 since
-(101,584 frames, the Mac's own log), the model took 20.3 ms on average and 29 ms at most after the first second.
+The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. On two drives with the M2 and v0.1.4 since (85 and 30 minutes, 137,777
+frames, the Mac's own log), the model took 20.3 ms on average. After the first frame, and one more after 15 s without any, no step took longer than 30 ms.
 
 ### The first frame of a drive
 
@@ -172,12 +172,14 @@ and the next frame has to wait until it is back. Springbock on the M2, seven tri
 | 15 s | 38 to 64 ms |
 | 30 s | 62 to 79 ms |
 
-So from a comma's connection until its first frame such a model runs on zeros once a second, for two minutes at most (`standBy` in `Engine.swift`). With 24 s
-in between, over HTTP on the M2 itself, the first answer takes **34 ms on average (26 to 41) instead of 64 (57 to 73)**, five tries each in turns. The comma
-waits 100 ms for an answer. Then its own small model drives, and it takes the big one back only after more than six seconds in which every answer came before
-the next frame.
+After hours it is longer: a drive with the M2 that began seven hours after the last one had to wait 351 ms for its first frame.
 
-On an M1 MacBook Air with 8 GB and v0.1.4, the first frame took 80 to 434 ms in each of four drives, and in three of them the big model never got to drive: 5 to 9%
+So from a comma's connection until its first frame such a model runs on zeros once a second, for two minutes at most (`standBy` in `Engine.swift`). With 24 s
+in between, over HTTP on the M2 itself, the first answer takes **34 ms on average (26 to 41) instead of 64 (57 to 73)**, five tries each in turns. modeld
+waits 100 ms for an answer. Then the comma's own small model drives, and it takes the big one back only after more than six seconds in which every answer came
+before the next frame.
+
+On an M1 MacBook Air with 8 GB and v0.1.4, the first frame took 80 to 434 ms in each of four drives, and in three of them the big model never got to drive: 5 to 10%
 of the answers came just after the next frame. This has not been tried there yet. It only takes care of the first frame: a later answer that is late for another
 reason leaves that M1 where it was.
 
