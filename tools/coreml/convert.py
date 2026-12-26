@@ -17,8 +17,14 @@ Key ANE optimizations & accuracy protections:
   fp32 linear projections returning `sent_outputs` directly in fp32 (no extra fp32->fp16->fp32 round-trip or ANE re-entry).
 - Uniform image normalization `(x - mean) / std` is recorded in `input_norm` metadata so the host performs it bit-identically
   in its UInt8->Float16 LUT during frame preparation, eliminating 2 full-image ANE passes.
+- A policy stack whose last transformer block is only read at one token computes that block's query, attention row and MLP for
+  that token alone; keys and values still cover every token (`--no-single-query` turns this off).
+- Attention is one macOS 15 `scaled_dot_product_attention` op, with the mean key still subtracted first (`--no-sdpa`).
+- Queries, keys and values are reshaped and transposed together, then split: a third of the transposes (`--no-packed-qkv`).
+- The conditioning is projected once per frame and added to the projected features, instead of being tiled over the 32 tokens
+  and concatenated to them (`--no-factor-cond`).
 - `--float32` converts everything in float32 for the CPU instead (single `outputs` tensor) for faithful reference checks.
-  python tools/coreml/convert.py MODEL_DIR OUT.mlpackage [--float32]"""
+  python tools/coreml/convert.py MODEL_DIR OUT.mlpackage [--float32] [--no-single-query] [--no-sdpa] [--no-packed-qkv] [--no-factor-cond]"""
 import json, struct, sys
 from pathlib import Path
 import numpy as np
@@ -26,7 +32,10 @@ import coremltools as ct
 from coremltools.converters.mil import Builder as mb
 from coremltools.converters.mil.mil import types
 
-src, out, WIDE = Path(sys.argv[1]), sys.argv[2], '--float32' in sys.argv
+src, out, FLAGS = Path(sys.argv[1]), sys.argv[2], set(sys.argv[3:])
+if FLAGS - {'--float32', '--no-single-query', '--no-sdpa', '--no-packed-qkv', '--no-factor-cond'}: raise SystemExit(f'unknown option in {sorted(FLAGS)}')
+WIDE = '--float32' in FLAGS
+SINGLE_QUERY, SDPA, PACKED_QKV, FACTOR_COND = (not WIDE and f'--no-{f}' not in FLAGS for f in ('single-query', 'sdpa', 'packed-qkv', 'factor-cond'))
 REAL, KIND = (np.float32, types.fp32) if WIDE else (np.float16, types.fp16)
 graph = json.loads((src / 'graph.json').read_text())
 raw = np.memmap(src / 'weights.safetensors', dtype='u1', mode='r'); n = struct.unpack('<Q', raw[:8].tobytes())[0]; head = json.loads(raw[8:8 + n].tobytes())
@@ -67,6 +76,7 @@ skip_nodes, alias_input = set(), {}
 input_norm_meta = None
 enc_norm_info, enc_norm_skip = None, set()
 qkv_4d_map, qkv_4d_skip = {}, set()
+single_query, single_token, factored_cond, rewritten = {}, {}, {}, set()      # `rewritten`: nodes whose work another node's rewrite does
 head_stages, head_branch_nodes, fused_head_skip = [], set(), set()
 split_outputs = False
 ordered_nodes = nodes
@@ -138,6 +148,78 @@ if not WIDE:
         qkv_4d_map[nd['name']] = {'shape': sh, 'sqs': sqs, 'q_ln': q_ln, 'k_ln': k_ln, 'k_tr': k_tr}
         qkv_4d_skip.update(s['name'] for s in [u1[0], sp] + sqs + [x for x in (q_ln, k_ln, k_tr) if x is not None])
 
+    # 3b. Follow each of those attentions to its end, and, where only one token of the block's result is read, the block to its end.
+    only = lambda x, op: users(x)[0] if len(users(x)) == 1 and users(x)[0]['op'] == op else None      # the one operation that reads x
+    other = lambda node, x: node['inputs'][1] if node['inputs'][0] == x else node['inputs'][0]
+    fixed = lambda x: W[x] if x in W else ~W[made[x]['inputs'][0]] if x in made and made[x]['op'] == 'Not' and made[x]['inputs'][0] in W else None
+
+    def attention(pat):      # MatMul(q, k) -> Mul(scale) -> [Where(mask)] -> Softmax -> MatMul(v)
+        q, v = (pat['q_ln'] or pat['sqs'][0])['outputs'][0], pat['sqs'][2]['outputs'][0]
+        if pat['k_tr'] is None or not (qk := only(q, 'MatMul')) or qk['inputs'] != [q, pat['k_tr']['outputs'][0]] or only(qk['inputs'][1], 'MatMul') is not qk: return None
+        if not (mul := only(qk['outputs'][0], 'Mul')) or (scale := fixed(other(mul, qk['outputs'][0]))) is None or scale.size != 1: return None
+        inner, x, blocked, S = [qk, mul], mul['outputs'][0], None, pat['shape'][1]
+        if where := only(x, 'Where'):
+            blocked, low = fixed(where['inputs'][0]), fixed(where['inputs'][1])
+            if where['inputs'][2] != x or blocked is None or blocked.dtype != bool or blocked.size != S * S or blocked.shape[-2:] != (S, S) or low is None or not np.all(low <= -4e4): return None
+            blocked = blocked.reshape(1, 1, S, S); inner.append(where); x = where['outputs'][0]
+        if not (soft := only(x, 'Softmax')) or soft['attrs'].get('axis', -1) not in (-1, 3): return None
+        if not (av := only(soft['outputs'][0], 'MatMul')) or av['inputs'] != [soft['outputs'][0], v] or only(v, 'MatMul') is not av: return None
+        return {'inner': inner + [soft, av], 'scale': float(scale.reshape(-1)[0]), 'blocked': blocked, 'out': av['outputs'][0]}
+
+    def dense(x):      # MatMul(weights) -> Add(bias) that alone reads x: its two operations, weights as `linear` takes them, and bias
+        mat = only(x, 'MatMul'); add = mat and mat['inputs'][0] == x and mat['inputs'][1] in W and only(mat['outputs'][0], 'Add')
+        return (mat, add, W[mat['inputs'][1]].T, W[other(add, mat['outputs'][0])]) if add and other(add, mat['outputs'][0]) in W else None
+
+    def last_block(reshape, pat, att):      # x -> LN -> QKV -> attention -> projection -> + x -> LN -> MLP -> + -> Gather(one token)
+        _, S, _, H, D = pat['shape']; add = made.get(reshape['inputs'][0]); mat = add and add['op'] == 'Add' and next((made[i] for i in add['inputs'] if i in made), None)
+        ln1 = mat and mat['op'] == 'MatMul' and made.get(mat['inputs'][0])
+        if not ln1 or ln1['op'] != 'LayerNormalization' or not (qkv := dense(ln1['outputs'][0])) or qkv[1] is not add or only(add['outputs'][0], 'Reshape') is not reshape: return None
+        x = ln1['inputs'][0]
+        if not (tr := only(att['out'], 'Transpose')) or tr['attrs']['perm'] != [0, 2, 1, 3]: return None
+        if not (rs := only(tr['outputs'][0], 'Reshape')) or fixed(rs['inputs'][1]) is None or fixed(rs['inputs'][1]).tolist() != [1, S, H * D]: return None
+        if not (proj := dense(rs['outputs'][0])) or not (mid := only(proj[1]['outputs'][0], 'Add')) or other(mid, proj[1]['outputs'][0]) != x: return None
+        m = mid['outputs'][0]; ln2 = next((u for u in users(m) if u['op'] == 'LayerNormalization'), None)
+        if len(users(m)) != 2 or not ln2 or not (fc1 := dense(ln2['outputs'][0])) or not (gelu := only(fc1[1]['outputs'][0], 'Gelu')) or gelu['attrs'].get('approximate') != 'tanh': return None
+        if not (fc2 := dense(gelu['outputs'][0])) or not (end := only(fc2[1]['outputs'][0], 'Add')) or other(end, fc2[1]['outputs'][0]) != m: return None
+        if not (pick := only(end['outputs'][0], 'Gather')) or pick['attrs'].get('axis', 0) != 1 or fixed(pick['inputs'][1]) is None or fixed(pick['inputs'][1]).ndim != 0: return None
+        if any(o in graph_outputs for nd in (mid, end) for o in nd['outputs']) or pick['outputs'][0] not in wanted: return None
+        rewritten.update(nd['name'] for nd in [*qkv[:2], reshape, *att['inner'], tr, rs, *proj[:2], mid, ln2, *fc1[:2], gelu, *fc2[:2], end])
+        return {'ln1': ln1, 'token': int(fixed(pick['inputs'][1])) % S, 'pat': pat, 'att': att, 'qkv': qkv[2:], 'proj': proj[2:], 'ln2': ln2, 'fc1': fc1[2:], 'fc2': fc2[2:], 'pick': pick['outputs'][0]}
+
+    graph_outputs = {o['name'] for o in graph.get('outputs', [])}
+    by_name, sdpa_count = {nd['name']: nd for nd in nodes}, 0
+    for nm, pat in qkv_4d_map.items():
+        att = attention(pat)
+        if not att: continue
+        att['fused'] = SDPA and abs(att['scale'] * pat['shape'][4] ** .5 - 1) < 1e-6      # the built-in operation always scales by 1 / sqrt(D)
+        block = SINGLE_QUERY and last_block(by_name[nm], pat, att)
+        if block: single_query[block['ln1']['name']] = block
+        elif att['fused']: pat['att'] = att; rewritten.update(nd['name'] for nd in att['inner'])
+        sdpa_count += att['fused']
+
+    # 3c. `[features, Expand(Unsqueeze(condition))] -> Concat -> MatMul -> Add`: project each part by its own weights. The condition's
+    #     projection is the same for all tokens of a frame, so once per frame is enough.
+    if FACTOR_COND:
+        for cat in nodes:
+            if cat['op'] != 'Concat' or cat['outputs'][0] not in wanted or len(cat['inputs']) != 2 or cat['attrs']['axis'] not in (-1, 3): continue
+            feat, wide = cat['inputs']; tile = made.get(wide); lift = tile and tile['op'] == 'Expand' and made.get(tile['inputs'][0])
+            if not lift or lift['op'] != 'Unsqueeze' or np.atleast_1d(fixed(lift['inputs'][1])).tolist() != [2]: continue
+            times = fixed(tile['inputs'][1])
+            if times is None or times.size != 4 or [int(t) for t in times[[0, 1, 3]]] != [1, 1, 1]: continue
+            found = []
+            for mat in users(cat['outputs'][0]):
+                add = mat['op'] == 'MatMul' and mat['inputs'][0] == cat['outputs'][0] and mat['inputs'][1] in W and only(mat['outputs'][0], 'Add')
+                if add and other(add, mat['outputs'][0]) in W: found.append((mat, add))
+            if not found or len(found) != len(users(cat['outputs'][0])): continue      # the joined tensor is needed anyway
+            for mat, add in found:
+                factored_cond[add['name']] = {'feat': feat, 'cond': lift['inputs'][0], 'weight': W[mat['inputs'][1]].T, 'bias': W[other(add, mat['outputs'][0])]}
+                rewritten.add(mat['name'])
+            rewritten.add(cat['name'])
+            if len(users(wide)) == 1:
+                rewritten.add(tile['name'])
+                if len(users(lift['outputs'][0])) == 1: rewritten.add(lift['name'])
+    print('matched', len(qkv_4d_map), 'attentions:', len(single_query), 'single-query,', len(qkv_4d_map) - len(single_query) if PACKED_QKV else 0, 'packed QKV,', sdpa_count, 'SDPA;', len(factored_cond), 'factored conditioning projections')
+
     # 4. Identify pure leaf single-token fp32 head branches (`Gather -> LayerNorm -> Gemm+ -> (Mul scale)* -> cat_8`)
     #    so they can be topologically deferred after the entire ANE backbone and fused per head stage.
     if cat_out_node['op'] == 'Concat' and hidden_slice == [2066, 18450]:
@@ -190,6 +272,30 @@ def hinge(x, shape):
     (end, m), h = shape, np.float16; u = mb.minimum(x=mb.abs(x=x), y=h(end)); r = h(m[-1])
     for c in m[-2::-1]: r = mb.add(x=mb.mul(x=u, y=r), y=h(c))
     return mb.sub(x=mb.relu(x=x), y=mb.mul(x=u, y=mb.exp(x=r)))
+def norm(x, ln):        # in fp16
+    gamma = W[ln['inputs'][1]].astype(np.float16)
+    return mb.layer_norm(x=x, axes=[-1], gamma=gamma, beta=W[ln['inputs'][2]].astype(np.float16) if len(ln['inputs']) > 2 and ln['inputs'][2] else np.zeros_like(gamma), epsilon=np.float16(ln['attrs']['epsilon']))
+def split_heads(x, parts, S, H, D):      # [1, S, parts * H * D] -> parts of [1, H, S, D]
+    if PACKED_QKV: return mb.split(x=mb.transpose(x=mb.reshape(x=x, shape=[1, S, parts * H, D]), perm=[0, 2, 1, 3]), num_splits=parts, axis=1)
+    return [mb.transpose(x=mb.reshape(x=p, shape=[1, S, H, D]), perm=[0, 2, 1, 3]) for p in mb.split(x=x, num_splits=parts, axis=-1)]
+def attend(q, k, v, att, blocked):      # keys less their mean: the same probabilities from scores small enough for fp16
+    k = mb.sub(x=k, y=mb.reduce_mean(x=k, axes=[-2], keep_dims=True)); mask = None if blocked is None else np.where(blocked, np.float16(-4e4), np.float16(0))
+    if att['fused']: return mb.scaled_dot_product_attention(query=q, key=k, value=v, **({} if mask is None else {'attn_mask': mask}))
+    scores = mb.mul(x=mb.matmul(x=q, y=k, transpose_y=True), y=np.float16(att['scale']))
+    return mb.matmul(x=mb.softmax(x=scores if mask is None else mb.add(x=scores, y=mask), axis=-1), y=v)
+def one_token(x, b):      # a transformer block of which only one token's result is read: [1, S, C] -> [1, C]
+    _, S, _, H, D = b['pat']['shape']; C, t = H * D, b['token']; half = lambda a: a.astype(np.float16).copy()
+    pick = lambda y: mb.slice_by_index(x=y, begin=[0, t, 0], end=[1, t + 1, y.shape[2]])
+    dense = lambda y, wb: mb.linear(x=y, weight=half(wb[0]), bias=half(wb[1]))
+    y, (w, bias) = norm(x, b['ln1']), b['qkv']
+    q = mb.reshape(x=dense(pick(y), (w[:C], bias[:C])), shape=[1, H, 1, D])      # one token: no transpose needed, here or after the attention
+    k, v = split_heads(dense(y, (w[C:], bias[C:])), 2, S, H, D)
+    if b['pat']['q_ln'] is not None: q = norm(q, b['pat']['q_ln'])
+    if b['pat']['k_ln'] is not None: k = norm(k, b['pat']['k_ln'])
+    row = b['att']['blocked']; row = None if row is None or not row[:, :, t].any() else row[:, :, t:t + 1]
+    r = mb.add(x=pick(x), y=dense(mb.reshape(x=attend(q, k, v, b['att'], row), shape=[1, 1, C]), b['proj']))
+    r = mb.add(x=r, y=dense(hinge(dense(norm(r, b['ln2']), b['fc1']), GELU), b['fc2']))
+    return mb.squeeze(x=r, axes=[1])
 def to_softmax(x):      # attention scores: only scaled and masked before their softmax
     while len(users(x)) == 1 and users(x)[0]['op'] in ('Mul', 'Where'): x = users(x)[0]['outputs'][0]
     return [n['op'] for n in users(x)] == ['Softmax']
@@ -216,7 +322,7 @@ def policy(images, history, condition):
             # Emit `hidden_state` identity inside the ANE segment before the CPU head tail (0 ANE re-entry!).
             hidden_out_var = mb.identity(x=env[hidden_tensor_name], name='hidden_state')
         if not any(o in wanted for o in node['outputs']) or name in env: continue
-        if node['name'] in skip_nodes or node['name'] in enc_norm_skip or node['name'] in qkv_4d_skip or node['name'] in fused_head_skip: continue
+        if node['name'] in skip_nodes or node['name'] in enc_norm_skip or node['name'] in qkv_4d_skip or node['name'] in fused_head_skip or node['name'] in rewritten: continue
         op, a, I = node['op'], node['attrs'], node['inputs']
 
         if enc_norm_info and node['name'] == enc_norm_info['cast_in']['name']:
@@ -233,27 +339,25 @@ def policy(images, history, condition):
         if node['name'] in qkv_4d_map:
             pat = qkv_4d_map[node['name']]
             _, S, _, H, D = pat['shape']
-            q_raw, k_raw, v_raw = mb.split(x=val(I[0]), num_splits=3, axis=-1)
-            q4 = mb.transpose(x=mb.reshape(x=q_raw, shape=[1, S, H, D]), perm=[0, 2, 1, 3])
-            if pat['q_ln'] is not None:
-                ln = pat['q_ln']
-                env[ln['outputs'][0]] = mb.layer_norm(x=q4, axes=[-1], gamma=W[ln['inputs'][1]].astype(np.float16),
-                    beta=W[ln['inputs'][2]].astype(np.float16) if len(ln['inputs']) > 2 and ln['inputs'][2] else np.zeros(D, np.float16),
-                    epsilon=np.float16(ln['attrs']['epsilon']))
-            else:
-                env[pat['sqs'][0]['outputs'][0]] = q4
-            k4 = mb.transpose(x=mb.reshape(x=k_raw, shape=[1, S, H, D]), perm=[0, 2, 1, 3])
-            if pat['k_ln'] is not None:
-                ln = pat['k_ln']
-                k4 = mb.layer_norm(x=k4, axes=[-1], gamma=W[ln['inputs'][1]].astype(np.float16),
-                    beta=W[ln['inputs'][2]].astype(np.float16) if len(ln['inputs']) > 2 and ln['inputs'][2] else np.zeros(D, np.float16),
-                    epsilon=np.float16(ln['attrs']['epsilon']))
-            if pat['k_tr'] is not None:
-                env[pat['k_tr']['outputs'][0]] = mb.transpose(x=k4, perm=[0, 1, 3, 2])
-            else:
-                env[(pat['k_ln'] or pat['sqs'][1])['outputs'][0]] = k4
-            env[pat['sqs'][2]['outputs'][0]] = mb.transpose(x=mb.reshape(x=v_raw, shape=[1, S, H, D]), perm=[0, 2, 1, 3])
+            q4, k4, v4 = split_heads(val(I[0]), 3, S, H, D)      # the norms come after the transpose: precision on the Neural Engine depends on it
+            if pat['q_ln'] is not None: q4 = norm(q4, pat['q_ln'])
+            if pat['k_ln'] is not None: k4 = norm(k4, pat['k_ln'])
+            if 'att' in pat: env[pat['att']['out']] = attend(q4, k4, v4, pat['att'], pat['att']['blocked']); continue
+            env[(pat['q_ln'] or pat['sqs'][0])['outputs'][0]] = q4
+            if pat['k_tr'] is not None: env[pat['k_tr']['outputs'][0]] = mb.transpose(x=k4, perm=[0, 1, 3, 2])
+            else: env[(pat['k_ln'] or pat['sqs'][1])['outputs'][0]] = k4
+            env[pat['sqs'][2]['outputs'][0]] = v4
             continue
+
+        if node['name'] in single_query:      # its result is what the head's Gather gives
+            b = single_query[node['name']]; single_token[b['pick']] = one_token(val(I[0]), b); continue
+
+        if name in single_token: env[name] = mb.cast(x=single_token[name], dtype='fp32'); continue      # the token a head reads
+
+        if node['name'] in factored_cond:
+            f = factored_cond[node['name']]; feat, cond = (mb.cast(x=val(i), dtype='fp16') if kind(i) == np.float32 else val(i) for i in (f['feat'], f['cond'])); w = f['weight'].astype(np.float16); at = feat.shape[-1]
+            each = mb.linear(x=cond, weight=w[:, at:].copy())
+            env[name] = mb.add(x=mb.linear(x=feat, weight=w[:, :at].copy(), bias=f['bias'].astype(np.float16)), y=mb.expand_dims(x=each, axes=[2])); continue
 
         if all(const(i) or not i for i in I):      # masks, position embeddings, conditioning that never changes
             x = [W[resolve(i)] for i in I if i]
