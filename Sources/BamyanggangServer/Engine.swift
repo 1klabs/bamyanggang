@@ -56,9 +56,11 @@ public actor Engine {
   private var servingSince: UInt64?
   private var lastFrame: UInt64 = 0
   private var standingBy: Task<Void, Never>?
-  private var readyAsked: (client: String?, at: UInt64)?
+  /// when a client last asked whether the server is ready
+  private var readyAsked: [String?: UInt64] = [:]
   /// macOS lets go of the model between 5 and 15 s after its last step (M2). A frame that arrives during one of these waits for it, 30 ms at most: one in 35 does.
   private static let standByStep = Duration.seconds(1), standByFor = Duration.seconds(120)
+  private static let readyCountsNs: UInt64 = 10_000_000_000
   /// the frames since the last thermal reading, in ms: the model's step, and from their first bytes until all of them was there and until the answer was ready
   private var sinceThermal: [(step: Double, arrive: Double, server: Double)] = []
   private var standBySteps: [Double] = []
@@ -109,19 +111,20 @@ public actor Engine {
   }
 
   func recordReady(client: String?) {
-    readyAsked = (client, DispatchTime.now().uptimeNanoseconds)
+    let now = DispatchTime.now().uptimeNanoseconds
+    readyAsked = readyAsked.filter { now - $0.value < Self.readyCountsNs }
+    readyAsked[client] = now
   }
 
   /// When a drive begins, modeld asks whether the server is ready and then for the model. Its settings only ask for the model, every few seconds, and what
   /// watches a server only whether it is ready.
   func standByIfReadyWasAsked(client: String?) {
-    guard let asked = readyAsked, asked.client == client, DispatchTime.now().uptimeNanoseconds - asked.at < 10_000_000_000 else { return }
-    readyAsked = nil
+    guard let asked = readyAsked.removeValue(forKey: client), DispatchTime.now().uptimeNanoseconds - asked < Self.readyCountsNs else { return }
     standBy()
   }
 
   /// Steps on zeros until the first frame comes, for `standByFor` at most. The comma sends that one up to 24 s after it connected. By then macOS has let go of
-  /// a Neural Engine model's memory, and the first step waited until it was back: 48 to 64 ms in drives with an M2, 80 to 434 with an M1 (8 GB). The comma
+  /// a Neural Engine model's memory, and the first step waited until it was back: 48 to 351 ms in drives with an M2, 80 to 434 with an M1 (8 GB). The comma
   /// waits 100 ms for an answer. Then its own small model drives, and it takes the big one back only after more than 6 s in which every answer came before the
   /// next frame.
   private func standBy() {
@@ -133,8 +136,7 @@ public actor Engine {
       while !Task.isCancelled, ContinuousClock.now < until {
         let start = DispatchTime.now().uptimeNanoseconds
         if start - lastFrame > 1_000_000_000 {  // someone else's frames keep the model as well, and shouldn't wait
-          do { try session.stepBlank() } catch { break }
-          standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6)
+          if (try? session.stepBlank()) != nil { standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
         }
         try? await Task.sleep(for: Self.standByStep)
       }
@@ -165,13 +167,13 @@ public actor Engine {
     let sensors = ThermalSensors()
     let log = ThermalLog()
     while !Task.isCancelled {
-      let row = await recordThermal(sensors.read())
+      let row = await recordThermal(sensors.read(), lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
       if let row { log.append(row) }
       try? await Task.sleep(for: .seconds(1))
     }
   }
 
-  private func recordThermal(_ reading: ThermalReading) -> ThermalRow? {
+  private func recordThermal(_ reading: ThermalReading, lowPower: Bool) -> ThermalRow? {
     let now = DispatchTime.now().uptimeNanoseconds
     let uptime = Double(now - started) / 1e9
     let serving = servingSince.flatMap { now - lastFrame < Self.servingGapNs ? Double(now - $0) / 1e9 : nil }
@@ -192,7 +194,7 @@ public actor Engine {
                       inferMaxMs: frames.map(\.step).max(), servingSeconds: serving,
                       arriveMeanMs: frames.isEmpty ? nil : frames.reduce(0) { $0 + $1.arrive } / Double(frames.count),
                       arriveMaxMs: frames.map(\.arrive).max(), serverMaxMs: frames.map(\.server).max(),
-                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, standByMaxMs: steps.max())
+                      lowPower: lowPower, standByMaxMs: steps.max())
   }
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
