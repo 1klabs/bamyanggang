@@ -29,9 +29,15 @@ struct Serve: AsyncParsableCommand {
     let engine = try Engine(modelDirectory: URL(fileURLWithPath: model))
     let status = await engine.snapshot()
     logger.info("model \(status.modelCheckpoint), device=\(Device.defaultDevice()); compiling…")
-    let log = logger
-    try await Server.run(engine: engine, host: host, port: port, logger: logger) {
-      log.info("listening on \(host):\(port)")
+    let server = Task.detached(priority: .high) { [host, port, logger] in
+      try await Server.run(engine: engine, host: host, port: port, logger: logger) {
+        logger.info("listening on \(host):\(port)")
+      }
+    }
+    try await withTaskCancellationHandler {
+      try await server.value
+    } onCancel: {
+      server.cancel()
     }
   }
 }

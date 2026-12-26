@@ -1,10 +1,69 @@
 import Foundation
 import Testing
 @testable import BamyanggangProtocol
+#if BAMYANGGANG_SERVER_TESTS
+import NIOCore
+@testable import BamyanggangServer
+#endif
 
 private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Data, Int) {
   let header = try JSONEncoder().encode(request)
   return (blobs.reduce(header, +), header.count)
+}
+
+// The standalone protocol test target links only BamyanggangProtocol. Enable
+// BAMYANGGANG_SERVER_TESTS when building this file with the server and NIO.
+#if BAMYANGGANG_SERVER_TESTS
+@Test func emptyRequestBufferHasEmptyBody() {
+  #expect(Server.zeroCopyData(from: ByteBuffer()).isEmpty)
+  var consumed = ByteBuffer(string: "prefix")
+  consumed.moveReaderIndex(to: consumed.writerIndex)
+  #expect(Server.zeroCopyData(from: consumed).isEmpty)
+}
+
+private func requestBody(_ bytes: Data) -> Data {
+  var buffer = ByteBuffer(string: "prefix")
+  buffer.moveReaderIndex(to: buffer.writerIndex)
+  buffer.writeBytes(bytes)
+  let body = Server.zeroCopyData(from: buffer)
+  buffer.withUnsafeReadableBytes { readable in
+    body.withUnsafeBytes { raw in
+      #expect(raw.count == readable.count)
+      #expect(raw.baseAddress == readable.baseAddress)
+    }
+  }
+  return body
+}
+#else
+private func requestBody(_ bytes: Data) -> Data {
+  (Data([0xff]) + bytes).dropFirst()
+}
+#endif
+
+@Test func binaryTensorRetainsRequestStorage() throws {
+  let image = Data((0..<256).map(UInt8.init))
+  let meta = TensorMetadata(name: "img", datatype: .uint8, shape: [1, image.count])
+  func decode() throws -> DecodedInferRequest {
+    let req = InferRequest(id: "7", parameters: ["sequence_id": .int(42), "binary_data_output": .bool(true)], inputs: [
+      InferInputTensor(name: meta.name, shape: meta.shape, datatype: meta.datatype, parameters: ["binary_data_size": .int(image.count)]),
+    ])
+    let (bytes, headerLength) = try binaryBody(req, [image])
+    let body = requestBody(bytes)
+    let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLength)
+    let tensor = try decoded.tensor(meta)
+    body.withUnsafeBytes { raw in
+      tensor.withUnsafeBytes { slice in
+        #expect(slice.baseAddress == raw.baseAddress?.advanced(by: headerLength))
+      }
+    }
+    return decoded
+  }
+
+  let decoded = try decode()
+  #expect(decoded.request.id == "7")
+  #expect(decoded.request.parameters?["sequence_id"]?.int == 42)
+  #expect(decoded.wantsBinary("outputs"))
+  #expect(try decoded.tensor(meta) == image)
 }
 
 @Test func decodesBinaryTensorsInDeclaredOrder() throws {

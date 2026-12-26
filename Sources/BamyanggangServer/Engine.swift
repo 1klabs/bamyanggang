@@ -49,6 +49,7 @@ public actor Engine {
   private static let thermalEventsKept = 20
 
   private let model: DrivingModel
+  private let allocator = ByteBufferAllocator()
   private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
   private var status = EngineStatus()
   private var latencyRing = [Double](repeating: 0, count: Engine.latencyWindow)
@@ -63,8 +64,12 @@ public actor Engine {
   private var standingBy: Task<Void, Never>?
   /// when a client last asked whether the server is ready
   private var readyAsked: [String?: UInt64] = [:]
-  /// macOS lets go of the model between 5 and 15 s after its last step (M2). A frame that arrives during one of these waits for it, 30 ms at most: one in 35 does.
-  private static let standByStep = Duration.seconds(1), standByFor = Duration.seconds(120)
+  /// macOS can evict an idle Neural Engine model after 5–15 s on M2. Tune the interval per machine.
+  private static let standByStep: Duration = {
+    let ms = ProcessInfo.processInfo.environment["BAMYANGGANG_STANDBY_MS"].flatMap(Int.init) ?? 1_000
+    return .milliseconds(min(30_000, max(250, ms)))
+  }()
+  private static let standByFor = Duration.seconds(120)
   private static let readyCountsNs: UInt64 = 10_000_000_000
   /// the frames since the last thermal reading, in ms: the model's step, and from their first bytes until all of them was there and until the answer was ready
   private var sinceThermal: [(step: Double, arrive: Double, server: Double)] = []
@@ -143,7 +148,7 @@ public actor Engine {
         if start - lastFrame > 1_000_000_000 {  // someone else's frames keep the model as well, and shouldn't wait
           if (try? session.stepBlank()) != nil { standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
         }
-        try? await Task.sleep(for: Self.standByStep)
+        try? await Task.sleep(until: min(ContinuousClock.now + Self.standByStep, until), clock: .continuous)
       }
       if !Task.isCancelled { status.isStandingBy = false }
     }
@@ -299,8 +304,8 @@ public actor Engine {
         outputCount: sent.count
       )
       let headerBytes = header.utf8.count
-      let payloadBytes = sent.count * 4
-      var buf = ByteBufferAllocator().buffer(capacity: headerBytes + payloadBytes)
+      let payloadBytes = sent.count * MemoryLayout<Float>.stride
+      var buf = allocator.buffer(capacity: headerBytes + payloadBytes)
       buf.writeString(header)
       if payloadBytes > 0 {
         sent.withUnsafeBytes { raw in
@@ -322,7 +327,7 @@ public actor Engine {
         ],
         outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32, data: sent)])
       let (out, hLen) = try InferResponseEncoder.encode(response, binary: [:])
-      outBuf = ByteBuffer(data: out)
+      outBuf = allocator.buffer(data: out)
       outHeaderLen = hLen
     }
 

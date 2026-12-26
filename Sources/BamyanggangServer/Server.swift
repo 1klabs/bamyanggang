@@ -21,6 +21,13 @@ public enum Server {
   static let maxBody = 4 << 20
   static let headerLength = HTTPField.Name(OpenInference.headerLengthField)!
 
+  /// NIO pins the readable storage until the last Data slice is released. Keep the
+  /// body and its tensor slices read-only, including while waiting for a sequence turn.
+  static func zeroCopyData(from buffer: ByteBuffer) -> Data {
+    guard buffer.readableBytes > 0 else { return Data() }
+    return Data(buffer: buffer, byteTransferStrategy: .noCopy)
+  }
+
   /// Runs until the surrounding task is cancelled. `onRunning` fires once the socket is bound.
   public static func run(engine: Engine, host: String, port: Int, logger: Logger,
                          onRunning: @escaping @Sendable () async -> Void = {}) async throws {
@@ -75,7 +82,7 @@ public enum Server {
     router.post("/v2/models/{model}/infer") { request, ctx -> Response in
       try checkModel(ctx)
       let begin = DispatchTime.now().uptimeNanoseconds
-      let body = Data(buffer: try await request.body.collect(upTo: maxBody))
+      let body = zeroCopyData(from: try await request.body.collect(upTo: maxBody))
       let arrive = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6
       let headerLen = request.headers[headerLength].flatMap(Int.init)
       let decoded: DecodedInferRequest
