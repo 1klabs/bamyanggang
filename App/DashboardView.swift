@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 import BamyanggangProtocol
 import BamyanggangServer
@@ -128,32 +127,120 @@ private struct SummaryBar: View {
   private func ms(_ v: Double?) -> String { v.map { String(format: "%.1f ms", $0) } ?? "—" }
 }
 
-// MARK: - Chart
+// MARK: - Charts
+
+/// Lines over time, the newest value on the right. They look like Swift Charts', but are shapes, which Core Animation draws. Swift Charts draws into surfaces of its own, and
+/// macOS (27.2) checks again and again whether the screen is done with those. Each redraw can add one more such check, which goes on for as long as there are redraws, and with
+/// the window on another desktop each runs ten times a second: after four hours that was 60 to 75 % of a core.
+private struct LineChart: View {
+  struct Line {
+    var name = ""
+    var color = Color.accentColor
+    /// at 0, 1, 2… on the x axis; the line goes straight on over a missing one
+    let values: [Double?]
+  }
+
+  let lines: [Line]
+  /// where the x axis ends
+  let end: Int
+  let range: ClosedRange<Double>
+  let unit: String
+  /// parts of the x axis with a color behind the lines
+  var shades: [(part: Range<Int>, color: Color)] = []
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if lines.count > 1 {
+        HStack(spacing: 8) {
+          ForEach(lines, id: \.name) { line in
+            HStack(spacing: 5) {
+              Circle().fill(line.color).frame(width: 8, height: 8)
+              Text(verbatim: line.name)
+            }
+          }
+        }
+      }
+      HStack(spacing: 4) {
+        GeometryReader { plot($0.size) }
+        AxisLabels(heights: marks.map(height)) {
+          ForEach(marks, id: \.self) { Text(verbatim: "\(Int($0)) \(unit)") }
+        }
+      }
+    }
+    .font(.subheadline)
+    .foregroundStyle(.secondary)
+    .accessibilityElement(children: .ignore)
+    .accessibilityValue(newest)
+  }
+
+  private func plot(_ size: CGSize) -> some View {
+    let x = { (place: Int) in size.width * Double(place) / Double(end) }
+    return ZStack {
+      ForEach(shades, id: \.part) { part, color in
+        Path(CGRect(x: x(part.lowerBound), y: 0, width: x(part.upperBound) - x(part.lowerBound), height: size.height)).fill(color.opacity(0.2))
+      }
+      Path { path in
+        for y in marks.map({ size.height * height($0) }) {
+          path.move(to: CGPoint(x: 0, y: y))
+          path.addLine(to: CGPoint(x: size.width, y: y))
+        }
+      }
+      .stroke(Color(nsColor: .tertiaryLabelColor), lineWidth: 0.5)
+      ForEach(lines, id: \.name) { line in
+        Path { path in
+          for (place, value) in line.values.enumerated() {
+            guard let value else { continue }
+            let point = CGPoint(x: x(place), y: size.height * height(value))
+            if path.isEmpty { path.move(to: point) } else { path.addLine(to: point) }
+          }
+        }
+        .stroke(line.color, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+      }
+    }
+  }
+
+  /// e.g. "Hottest 71 °C, Mean 64 °C"
+  private var newest: String {
+    lines.compactMap { line in (line.values.last ?? nil).map { (line.name.isEmpty ? "" : line.name + " ") + "\(Int($0.rounded())) \(unit)" } }.joined(separator: ", ")
+  }
+
+  /// from 0 at the top to 1 at the bottom
+  private func height(_ value: Double) -> Double { (range.upperBound - value) / (range.upperBound - range.lowerBound) }
+
+  /// The values with a line across: whole numbers, about four.
+  private var marks: [Double] {
+    let steps: [Double] = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000]
+    let marks = steps.map { step in Array(stride(from: (range.lowerBound / step).rounded(.up) * step, through: range.upperBound, by: step)) }
+    return marks.min { (abs($0.count - 4), -$0.count) < (abs($1.count - 4), -$1.count) } ?? []
+  }
+}
+
+/// Labels next to an axis, each with its middle at its height (0 the top, 1 the bottom) and together as wide as the widest.
+private struct AxisLabels: Layout {
+  let heights: [Double]
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    CGSize(width: subviews.map { $0.sizeThatFits(.unspecified).width.rounded(.up) }.max() ?? 0, height: proposal.replacingUnspecifiedDimensions().height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    for (label, height) in zip(subviews, heights) {
+      label.place(at: CGPoint(x: bounds.minX, y: bounds.minY + bounds.height * height), anchor: .leading, proposal: .unspecified)
+    }
+  }
+}
 
 private struct LatencyChart: View {
   let samples: [Double]
 
   var body: some View {
-    Chart {
-      ForEach(Array(samples.enumerated()), id: \.offset) { i, v in
-        LineMark(x: .value("Frame", i), y: .value("Latency (ms)", v))
-          .foregroundStyle(Color.accentColor)
+    LineChart(lines: [.init(values: samples)], end: max(119, samples.count - 1), range: 0...max(10, (samples.max() ?? 0) * 1.1), unit: "ms")
+      .accessibilityLabel("Inference Latency")
+      .overlay {
+        if samples.isEmpty {
+          Text("No frames yet").foregroundStyle(.secondary)
+        }
       }
-    }
-    .chartXScale(domain: 0...max(119, samples.count - 1))
-    .chartYScale(domain: 0...max(10, (samples.max() ?? 0) * 1.1))
-    .chartXAxis(.hidden)
-    .chartYAxis {
-      AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
-        AxisGridLine()
-        AxisValueLabel { if let v = value.as(Double.self) { Text("\(Int(v)) ms") } }
-      }
-    }
-    .overlay {
-      if samples.isEmpty {
-        Text("No frames yet").foregroundStyle(.secondary)
-      }
-    }
   }
 }
 
@@ -161,25 +248,9 @@ private struct BandwidthChart: View {
   let samples: [(in: Double, out: Double)]
 
   var body: some View {
-    Chart {
-      ForEach(Array(samples.enumerated()), id: \.offset) { i, s in
-        LineMark(x: .value("Time", i), y: .value("Mbps", s.in), series: .value("Direction", "Received"))
-          .foregroundStyle(by: .value("Direction", "Received"))
-        LineMark(x: .value("Time", i), y: .value("Mbps", s.out), series: .value("Direction", "Sent"))
-          .foregroundStyle(by: .value("Direction", "Sent"))
-      }
-    }
-    .chartForegroundStyleScale(["Received": Color.accentColor, "Sent": Color.secondary])
-    .chartLegend(position: .top, alignment: .leading)
-    .chartXScale(domain: 0...max(119, samples.count - 1))
-    .chartYScale(domain: 0...max(1, (samples.map { max($0.in, $0.out) }.max() ?? 0) * 1.1))
-    .chartXAxis(.hidden)
-    .chartYAxis {
-      AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
-        AxisGridLine()
-        AxisValueLabel { if let v = value.as(Double.self) { Text("\(Int(v)) Mbps") } }
-      }
-    }
+    LineChart(lines: [.init(name: "Received", values: samples.map { $0.in }), .init(name: "Sent", color: .secondary, values: samples.map { $0.out })],
+              end: max(119, samples.count - 1), range: 0...max(1, (samples.map { max($0.in, $0.out) }.max() ?? 0) * 1.1), unit: "Mbps")
+      .accessibilityLabel("Bandwidth")
   }
 }
 
@@ -188,37 +259,24 @@ private struct TemperatureChart: View {
   let samples: [ThermalReading]
 
   var body: some View {
-    Chart {
-      ForEach(Array(samples.enumerated()), id: \.offset) { i, r in
-        if r.pressure.isThrottling {
-          RectangleMark(xStart: .value("Second", i), xEnd: .value("Second", i + 1))
-            .foregroundStyle(r.pressure.color ?? .orange)
-            .opacity(0.2)
-        }
-        if let c = r.socMaxTempC {
-          LineMark(x: .value("Second", i), y: .value("°C", c), series: .value("Sensor", "Hottest"))
-            .foregroundStyle(by: .value("Sensor", "Hottest"))
-        }
-        if let c = r.socTempC {
-          LineMark(x: .value("Second", i), y: .value("°C", c), series: .value("Sensor", "Mean"))
-            .foregroundStyle(by: .value("Sensor", "Mean"))
+    LineChart(lines: [.init(name: "Hottest", color: .orange, values: samples.map(\.socMaxTempC)), .init(name: "Mean", values: samples.map(\.socTempC))],
+              end: max(599, samples.count - 1), range: 20...max(100, (samples.compactMap(\.socMaxTempC).max() ?? 0) + 5), unit: "°C", shades: throttling)
+      .accessibilityLabel("Temperature")
+      .overlay {
+        if samples.isEmpty {
+          Text("No readings yet").foregroundStyle(.secondary)
         }
       }
-    }
-    .chartForegroundStyleScale(["Hottest": Color.orange, "Mean": Color.accentColor])
-    .chartLegend(position: .top, alignment: .leading)
-    .chartXScale(domain: 0...max(599, samples.count - 1))
-    .chartYScale(domain: 20...max(100, (samples.compactMap(\.socMaxTempC).max() ?? 0) + 5))
-    .chartXAxis(.hidden)
-    .chartYAxis {
-      AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { value in
-        AxisGridLine()
-        AxisValueLabel { if let v = value.as(Double.self) { Text("\(Int(v)) °C") } }
-      }
-    }
-    .overlay {
-      if samples.isEmpty {
-        Text("No readings yet").foregroundStyle(.secondary)
+  }
+
+  private var throttling: [(part: Range<Int>, color: Color)] {
+    samples.enumerated().reduce(into: []) { parts, sample in
+      let (second, color) = (sample.offset, sample.element.pressure.color)
+      guard let color else { return }
+      if let last = parts.last, last.part.upperBound == second, last.color == color {
+        parts[parts.count - 1].part = last.part.lowerBound..<(second + 1)
+      } else {
+        parts.append((second..<(second + 1), color))
       }
     }
   }

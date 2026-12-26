@@ -204,18 +204,6 @@
         }
       }
     },
-    "%lld °C" : {
-      "shouldTranslate" : false
-    },
-    "%lld Mbps" : {
-      "shouldTranslate" : false
-    },
-    "%lld ms" : {
-      "shouldTranslate" : false
-    },
-    "°C" : {
-      "shouldTranslate" : false
-    },
     "8-bit (int8)" : {
       "localizations" : {
         "ko" : {
@@ -645,16 +633,6 @@
         }
       }
     },
-    "Direction" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "방향"
-          }
-        }
-      }
-    },
     "Downloading" : {
       "localizations" : {
         "ko" : {
@@ -741,16 +719,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "gh로 Nightly 빌드를 받을까요?"
-          }
-        }
-      }
-    },
-    "Frame" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "프레임"
           }
         }
       }
@@ -876,7 +844,7 @@
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "추론 지연 시간"
+            "value" : "추론지연시간(inference)"
           }
         }
       }
@@ -981,16 +949,6 @@
         }
       }
     },
-    "Latency (ms)" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "지연 시간(ms)"
-          }
-        }
-      }
-    },
     "Let It Sleep…" : {
       "localizations" : {
         "ko" : {
@@ -1030,9 +988,6 @@
           }
         }
       }
-    },
-    "Mbps" : {
-      "shouldTranslate" : false
     },
     "Mode" : {
       "localizations" : {
@@ -1476,32 +1431,12 @@
         }
       }
     },
-    "Second" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "초"
-          }
-        }
-      }
-    },
     "Selected, server stopped" : {
       "localizations" : {
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "선택됨, 서버 꺼짐"
-          }
-        }
-      }
-    },
-    "Sensor" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "센서"
           }
         }
       }
@@ -1871,16 +1806,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "이미 목록에 있는 모델입니다."
-          }
-        }
-      }
-    },
-    "Time" : {
-      "localizations" : {
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "시간"
           }
         }
       }
