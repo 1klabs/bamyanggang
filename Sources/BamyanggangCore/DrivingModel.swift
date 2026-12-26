@@ -14,7 +14,73 @@ public final class DrivingModel {
 
   /// Set when the folder is for the Neural Engine; there is no MLX graph then.
   public let neural: NeuralModel?
-  private let mlx: (graph: GraphExecutor, compiled: ([MLXArray]) -> [MLXArray])?
+  private let mlx: MLXBackend?
+
+  private final class MLXBackend {
+    let graph: GraphExecutor
+    let shouldCompile: Bool
+    let feedOrder: [String]
+    let resultOrder: [String]
+    let sentRanges: [Range<Int>]
+    private var compiledFullFn: (([MLXArray]) -> [MLXArray])?
+    private var compiledSentFn: (([MLXArray]) -> [MLXArray])?
+
+    init(graph: GraphExecutor, shouldCompile: Bool, feedOrder: [String], resultOrder: [String], sentRanges: [Range<Int>]) {
+      self.graph = graph
+      self.shouldCompile = shouldCompile
+      self.feedOrder = feedOrder
+      self.resultOrder = resultOrder
+      self.sentRanges = sentRanges
+    }
+
+    func runFull(_ args: [MLXArray]) -> [MLXArray] {
+      if let fn = compiledFullFn { return fn(args) }
+      let graph = self.graph, feedOrder = self.feedOrder, resultOrder = self.resultOrder
+      let body: ([MLXArray]) -> [MLXArray] = { arrays in
+        let feeds = Dictionary(uniqueKeysWithValues: zip(feedOrder, arrays))
+        let out = try! graph.run(feeds)
+        return resultOrder.map { out[$0]! }
+      }
+      let fn: ([MLXArray]) -> [MLXArray]
+      if shouldCompile {
+        let traced: @Sendable ([MLXArray]) -> [MLXArray] = compile(inputs: [], outputs: [], shapeless: false, body)
+        fn = { a in BigStack.run { traced(a) } }
+      } else {
+        fn = body
+      }
+      compiledFullFn = fn
+      return fn(args)
+    }
+
+    /// Runs the graph and slices `sentRanges` + casts to fp32 + computes `isFinite(outputs).all()` on GPU
+    /// inside the single compiled graph (1 sync, 9x smaller readback).
+    func runSent(_ args: [MLXArray]) -> [MLXArray] {
+      if let fn = compiledSentFn { return fn(args) }
+      let graph = self.graph, feedOrder = self.feedOrder, resultOrder = self.resultOrder, ranges = self.sentRanges
+      let body: ([MLXArray]) -> [MLXArray] = { arrays in
+        let feeds = Dictionary(uniqueKeysWithValues: zip(feedOrder, arrays))
+        let out = try! graph.run(feeds)
+        let full = out["outputs"]!.reshaped([-1])
+        let finite = isFinite(full).all()
+        let sent: MLXArray
+        if ranges.count == 1 && ranges[0] == 0..<full.size {
+          sent = full.asType(.float32)
+        } else {
+          sent = concatenated(ranges.map { full[$0] }, axis: 0).asType(.float32)
+        }
+        return [sent, finite] + resultOrder.dropFirst().map { out[$0]! }
+      }
+      let fn: ([MLXArray]) -> [MLXArray]
+      if shouldCompile {
+        let traced: @Sendable ([MLXArray]) -> [MLXArray] = compile(inputs: [], outputs: [], shapeless: false, body)
+        fn = { a in BigStack.run { traced(a) } }
+      } else {
+        fn = body
+      }
+      compiledSentFn = fn
+      return fn(args)
+    }
+  }
 
   public init(directory: URL, compile shouldCompile: Bool = true) throws {
     let isNeural = NeuralModel.exists(in: directory)
@@ -35,19 +101,13 @@ public final class DrivingModel {
 
     let feedOrder = (inputs + states).map(\.name)
     let resultOrder = ["outputs"] + states.map { "next_\($0.name)" }
-    let body: ([MLXArray]) -> [MLXArray] = { arrays in
-      let feeds = Dictionary(uniqueKeysWithValues: zip(feedOrder, arrays))
-      let out = try! graph.run(feeds)
-      return resultOrder.map { out[$0]! }
+    let sentRanges: [Range<Int>]
+    if let s = metadata.outputSlices["hidden_state"], let lo = s.first ?? nil, let hi = s.last ?? nil {
+      sentRanges = [0..<lo, hi..<outputSize]
+    } else {
+      sentRanges = [0..<outputSize]
     }
-    var compiled = body
-    if shouldCompile {
-      let traced: @Sendable ([MLXArray]) -> [MLXArray] = compile(inputs: [], outputs: [], shapeless: false, body)
-      // mlx's compile walks the graph recursively; this graph is deep enough to overflow a
-      // default (512KB-8MB) thread stack, so trace and run it on a thread with a big one.
-      compiled = { args in BigStack.run { traced(args) } }
-    }
-    mlx = (graph, compiled)
+    mlx = MLXBackend(graph: graph, shouldCompile: shouldCompile, feedOrder: feedOrder, resultOrder: resultOrder, sentRanges: sentRanges)
   }
 
   /// The MLX graph; not there for the Neural Engine.
@@ -77,8 +137,22 @@ public final class DrivingModel {
   /// One step through MLX. `frame` is keyed by input name.
   public func step(_ frame: [String: MLXArray], state: [MLXArray]) -> (outputs: MLXArray, state: [MLXArray]) {
     let args = inputs.map { frame[$0.name]! } + state
-    let res = mlx!.compiled(args)
+    let res = mlx!.runFull(args)
     return (res[0].reshaped([-1]), Array(res.dropFirst()))
+  }
+
+  /// One step through MLX returning only the sent output slices (fp32) and a GPU-computed finiteness flag
+  /// across the full output tensor (including `hidden_state`).
+  public func stepSent(_ frame: [String: MLXArray], state: [MLXArray]) -> (sent: MLXArray, allFinite: MLXArray, state: [MLXArray]) {
+    let args = inputs.map { frame[$0.name]! } + state
+    let res = mlx!.runSent(args)
+    return (res[0], res[1], Array(res.dropFirst(2)))
+  }
+
+  /// The default sent output ranges (everything except `hidden_state`).
+  public var defaultSentRanges: [Range<Int>] {
+    if let hidden = hiddenStateRange { return [0..<hidden.lowerBound, hidden.upperBound..<outputSize] }
+    return [0..<outputSize]
   }
 
   public static func dtype(_ numpyName: String) -> DType {

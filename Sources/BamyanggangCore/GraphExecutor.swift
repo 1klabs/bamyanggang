@@ -24,8 +24,14 @@ public final class GraphExecutor {
   private var constInts: [String: [Int]] = [:]
   /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
   private var folded: Set<String> = []
-  /// 2D MatMul weights stored transposed (see `prepareMatMulWeights`).
+  /// 2D MatMul weights stored transposed `[N, K]` (NT layout for `addMM` / non-split-K).
   private var transposed: Set<String> = []
+  /// 2D MatMul weights pre-packed as `[splits, K/splits, N]` (contiguous NN layout) for batched NAX split-K.
+  private var splitPacked: [String: Int] = [:]
+  /// MatMul node name -> (biasWeightName, consumedAddNodeName, addOutputName) fused into `addMM`.
+  private var biasedMatMuls: [String: (bias: String, addNode: String, addOut: String)] = [:]
+  /// Add node names consumed by `biasedMatMuls`.
+  private var consumedAdds: Set<String> = []
   /// 2D MatMul weights stored in 8 bits (see `Quantization`).
   private var int8: [String: Int8Weight] = [:]
   /// Final MatMul of each written-out attention -> its fused form.
@@ -41,8 +47,9 @@ public final class GraphExecutor {
     try validateOps()
     prepareConvWeights()
     try foldConstants()
-    prepareMatMulWeights()
     attention = findAttention()
+    findBiasedMatMuls()
+    prepareMatMulWeights()
   }
 
   /// Nodes whose inputs are all constants (masks, position embeddings, ...) give the same result
@@ -86,19 +93,83 @@ public final class GraphExecutor {
     eval(Array(weights.values))
   }
 
-  /// MLX's SIMD matmul kernels run ~5% faster (M4) on `a @ w.T` than on `a @ w`. Not done on NAX GPUs,
-  /// whose kernels are different and are tuned for in `matmulNAX`.
+  /// Finds `MatMul(x, W) + bias` where `W` is a 2D constant weight (not int8 or attention) and `bias` is a 1D
+  /// constant of matching output width, so `addMM` can fuse the bias add into the GEMM epilogue.
+  private func findBiasedMatMuls() {
+    var consumers: [String: [NodeSpec]] = [:]
+    for node in spec.nodes where !folded.contains(node.name) {
+      for inp in node.inputs where !inp.isEmpty { consumers[inp, default: []].append(node) }
+    }
+    let graphOutputs = Set(spec.outputs.map(\.name))
+    for node in spec.nodes where node.op == "MatMul" && !folded.contains(node.name) {
+      guard attention[node.name] == nil, int8[node.inputs[1]] == nil else { continue }
+      guard let w = weights[node.inputs[1]], w.ndim == 2 else { continue }
+      let outName = node.outputs[0]
+      guard !graphOutputs.contains(outName), let uses = consumers[outName], uses.count == 1 else { continue }
+      let addNode = uses[0]
+      guard addNode.op == "Add", !folded.contains(addNode.name) else { continue }
+      let other = addNode.inputs[0] == outName ? addNode.inputs[1] : addNode.inputs[0]
+      guard let bias = weights[other], bias.ndim == 1, bias.dim(0) == w.dim(1), bias.dtype == w.dtype else { continue }
+      biasedMatMuls[node.name] = (bias: other, addNode: addNode.name, addOut: addNode.outputs[0])
+      consumedAdds.insert(addNode.name)
+    }
+  }
+
+  /// Pre-transposes 2D MatMul weights to `[N, K]` for `addMM` / non-split-K NT GEMMs, or pre-packs
+  /// small-M large-K weights into contiguous `[splits, K/splits, N]` for batched NAX split-K (where NN
+  /// beats NT by up to 57% on M5 Max).
   private func prepareMatMulWeights() {
-    guard !Self.hasNAX else { return }
     let others = Set(spec.nodes.flatMap { $0.op == "MatMul" ? Array($0.inputs.prefix(1)) : $0.inputs })
       .union(spec.outputs.map(\.name))
+
+    // Infer static M for each MatMul node via lazy shape propagation (zero GPU eval).
+    var matMulM: [String: Int] = [:]
+    if Self.hasNAX {
+      var shapeEnv = weights
+      for inp in spec.inputs {
+        shapeEnv[inp.name] = MLXArray.zeros(inp.shape, dtype: DrivingModel.dtype(inp.dtype))
+      }
+      for node in spec.nodes where !folded.contains(node.name) {
+        if node.op == "MatMul", let a = shapeEnv[node.inputs[0]], let w = weights[node.inputs[1]], w.ndim == 2, a.ndim >= 2 {
+          let k = w.dim(0)
+          if k > 0 && a.dim(-1) == k { matMulM[node.name] = a.size / k }
+        }
+        if let outs = try? execute(node, shapeEnv) {
+          for (name, value) in zip(node.outputs, outs) where !name.isEmpty { shapeEnv[name] = value }
+        }
+      }
+    }
+
+    // Count how many MatMuls use each weight with what split count.
+    var weightSplits: [String: Set<Int>] = [:]
     for node in spec.nodes where node.op == "MatMul" && !folded.contains(node.name) {
       let name = node.inputs[1]
-      guard let w = weights[name], w.ndim == 2, !others.contains(name), transposed.insert(name).inserted else { continue }
-      let t = contiguous(w.T)
-      eval(t)
-      weights[name] = t
+      guard let w = weights[name], w.ndim == 2, !others.contains(name) else { continue }
+      let splits: Int
+      if Self.hasNAX, let m = matMulM[node.name] {
+        splits = Self.naxSplitCount(m, w.dim(1), w.dim(0))
+      } else {
+        splits = 1
+      }
+      weightSplits[name, default: []].insert(splits)
     }
+
+    var evalList: [MLXArray] = []
+    for (name, splitsSet) in weightSplits {
+      guard let w = weights[name], w.ndim == 2 else { continue }
+      if Self.hasNAX, splitsSet.count == 1, let sp = splitsSet.first, sp > 1 {
+        let k = w.dim(0), n = w.dim(1)
+        let packed = contiguous(w.reshaped([sp, k / sp, n]))
+        weights[name] = packed
+        splitPacked[name] = sp
+        evalList.append(packed)
+      } else if transposed.insert(name).inserted {
+        let t = contiguous(w.T)
+        weights[name] = t
+        evalList.append(t)
+      }
+    }
+    if !evalList.isEmpty { eval(evalList) }
   }
 
   private struct Attention {
@@ -150,10 +221,15 @@ public final class GraphExecutor {
     var env = weights
     for (k, v) in feeds { env[k] = v }
     var nhwc: [String: MLXArray] = [:]
-    for node in spec.nodes where !folded.contains(node.name) {
+    for node in spec.nodes where !folded.contains(node.name) && !consumedAdds.contains(node.name) {
       if let y = try channelsLast(node, env, nhwc) {
         nhwc[node.outputs[0]] = y
         env[node.outputs[0]] = y.transposed(0, 3, 1, 2)
+        continue
+      }
+      if let fused = biasedMatMuls[node.name] {
+        let y = try executeBiasedMatMul(node, biasName: fused.bias, env: env)
+        env[fused.addOut] = y
         continue
       }
       let outs = try execute(node, env)
@@ -165,6 +241,20 @@ public final class GraphExecutor {
       guard let v = env[o.name] else { throw GraphError.missingValue(node: "graph", name: o.name) }
       return (o.name, v)
     })
+  }
+
+  /// Executes a `MatMul(a, w) + bias` pair using `addMM` epilogue fusion or pre-packed split-K NAX dispatch.
+  private func executeBiasedMatMul(_ n: NodeSpec, biasName: String, env: [String: MLXArray]) throws -> MLXArray {
+    guard let a = env[n.inputs[0]], let w = env[n.inputs[1]], let bias = env[biasName] else {
+      throw GraphError.missingValue(node: n.name, name: n.inputs[0])
+    }
+    if let splits = splitPacked[n.inputs[1]] {
+      return Self.matmulSplitPacked(a, w, splits: splits, bias: bias)
+    }
+    if transposed.contains(n.inputs[1]) {
+      return Self.matmulTransposed(a, w, bias: bias)
+    }
+    return Self.matmulNAX(a, w, bias: bias)
   }
 
   /// ONNX images are NCHW but MLX's convs (and the blocks' MLPs) are NHWC. Results that come out of an
@@ -230,7 +320,12 @@ public final class GraphExecutor {
     case "Add": return [try input(0) + input(1)]
     case "Sub": return [try input(0) - input(1)]
     case "Mul": return [try input(0) * input(1)]
-    case "Div": return [try input(0) / input(1)]
+    case "Div":
+      let a = try input(0), b = try input(1)
+      if weights[n.inputs[1]] != nil, b.dtype == .float16 || b.dtype == .float32 {
+        return [a * (1 / b)]
+      }
+      return [a / b]
     case "Contiguous", "Identity": return [try input(0)]
     case "Not": return [logicalNot(try input(0))]
     case "Sigmoid": return [sigmoid(try input(0))]
@@ -242,6 +337,7 @@ public final class GraphExecutor {
         return [MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: a.scale, mask: mask ?? .none)]
       }
       if let w = int8[n.inputs[1]] { return [w.multiply(try input(0))] }
+      if let splits = splitPacked[n.inputs[1]] { return [Self.matmulSplitPacked(try input(0), try input(1), splits: splits)] }
       if transposed.contains(n.inputs[1]) { return [Self.matmulTransposed(try input(0), try input(1))] }
       return [Self.matmulNAX(try input(0), try input(1))]
 
@@ -370,10 +466,12 @@ public final class GraphExecutor {
       var a = try input(0), b = try input(1)
       if (n.int("transA") ?? 0) == 1 { a = a.T }
       if (n.int("transB") ?? 0) == 1 { b = b.T }
-      var y = matmul(a, b)
       let alpha = n.float("alpha") ?? 1, beta = n.float("beta") ?? 1
+      if let c = optionalInput(2) {
+        return [addMM(c, a, b, alpha: alpha, beta: beta)]
+      }
+      var y = matmul(a, b)
       if alpha != 1 { y = y * alpha }
-      if let c = optionalInput(2) { y = y + (beta == 1 ? c : c * beta) }
       return [y]
 
     case "LayerNormalization":
@@ -423,28 +521,82 @@ public final class GraphExecutor {
     return gen >= (kind == "p" ? 18 : 17)
   }()
 
-  /// `a @ b` for a 2D weight `b`. MLX sends a matmul with few output tiles and a long K to its SIMD
-  /// split-K kernel, which doesn't use NAX; the same product as a 2-batch over halves of K (summed)
-  /// takes the NAX kernel instead: ~3x faster for the policy's MLP down projections on an M5.
-  static func matmulNAX(_ a: MLXArray, _ b: MLXArray) -> MLXArray {
-    guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0) else { return matmul(a, b) }
+  /// Max ('s') and Ultra ('d') Apple Silicon GPUs use a 2048 tile threshold in MLX's Case-1 SIMD split-K
+  /// router (`matmul.cpp`), and have 32-80 cores that benefit from 4-way K-splits on small-M large-K NAX GEMMs.
+  private static let isLargeGPU: Bool = {
+    let arch = GPU.deviceInfo().architecture
+    guard let kind = arch.last else { return false }
+    return kind == "s" || kind == "d"
+  }()
+
+  /// Batched NAX split-K matmul using pre-packed `[splits, K/splits, N]` contiguous NN weights.
+  static func matmulSplitPacked(_ a: MLXArray, _ bPacked: MLXArray, splits: Int, bias: MLXArray? = nil) -> MLXArray {
+    let kPart = bPacked.dim(1), n = bPacked.dim(2), k = kPart * splits, m = a.size / k
+    let parts = matmul(a.reshaped([m, splits, kPart]).transposed(1, 0, 2), bPacked)
+    let sum = parts.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+    return bias.map { sum + $0 } ?? sum
+  }
+
+  /// `a @ b` (+ optional `bias`) for a 2D weight `b`. Routes small-M×N large-K matmuls past MLX's non-NAX
+  /// SIMD split-K fallback onto batched NAX GEMM, and uses `addMM` epilogue fusion when not split.
+  static func matmulNAX(_ a: MLXArray, _ b: MLXArray, bias: MLXArray? = nil) -> MLXArray {
+    guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0) else {
+      if let bias { return addMM2D(bias, a, b) }
+      return matmul(a, b)
+    }
     let k = b.dim(0), n = b.dim(1), m = a.size / k
-    guard usesSplitK(m, n, k) else { return matmul(a, b) }
-    let halves = matmul(a.reshaped([m, 2, k / 2]).transposed(1, 0, 2), b.reshaped([2, k / 2, n]))
-    return halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+    let splits = naxSplitCount(m, n, k)
+    guard splits > 1 else {
+      if let bias { return addMM2D(bias, a, b) }
+      return matmul(a, b)
+    }
+    let parts = matmul(a.reshaped([m, splits, k / splits]).transposed(1, 0, 2), b.reshaped([splits, k / splits, n]))
+    let sum = parts.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+    return bias.map { sum + $0 } ?? sum
   }
 
-  /// `a @ bT.T` for a 2D weight stored transposed; avoids split-K like `matmulNAX` (~9% faster on an M4).
-  static func matmulTransposed(_ a: MLXArray, _ bT: MLXArray) -> MLXArray {
+  /// `a @ bT.T` (+ optional `bias`) for a 2D weight stored transposed `[N, K]`.
+  static func matmulTransposed(_ a: MLXArray, _ bT: MLXArray, bias: MLXArray? = nil) -> MLXArray {
     let k = bT.dim(1), n = bT.dim(0), m = a.size / k
-    guard a.ndim >= 2, usesSplitK(m, n, k) else { return matmul(a, bT.T) }
+    guard a.ndim >= 2 else {
+      if let bias { return addMM2D(bias, a, bT.T) }
+      return matmul(a, bT.T)
+    }
+    // On NAX GPUs, split-K shapes are pre-packed NN via `splitPacked`; non-split weights (including M=32
+    // where NAX bm=64 wastes half a tile) run directly through fused `addMM(bias, a, bT.T)`.
+    guard !hasNAX, usesSimdSplitK(m, n, k) else {
+      if let bias { return addMM2D(bias, a, bT.T) }
+      return matmul(a, bT.T)
+    }
     let halves = matmul(a.reshaped([m, 2, k / 2]).transposed(1, 0, 2), bT.reshaped([n, 2, k / 2]).transposed(1, 2, 0))
-    return halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+    let sum = halves.sum(axis: 0).reshaped(Array(a.shape.dropLast()) + [n])
+    return bias.map { sum + $0 } ?? sum
   }
 
-  /// mlx's split-K condition (matmul.cpp, "Small M×N with large K"), where halving K pays off.
-  private static func usesSplitK(_ m: Int, _ n: Int, _ k: Int) -> Bool {
+  /// Flattens leading batch/spatial dims of `a` to `[m, k]` so `addMM(bias, a2d, b)` hits the 2D NAX/STEEL
+  /// fused epilogue kernel cleanly, then restores `a`'s leading shape.
+  private static func addMM2D(_ bias: MLXArray, _ a: MLXArray, _ b: MLXArray) -> MLXArray {
+    if a.ndim == 2 { return addMM(bias, a, b) }
+    let k = a.dim(-1), n = b.dim(-1), m = a.size / k
+    return addMM(bias, a.reshaped([m, k]), b).reshaped(Array(a.shape.dropLast()) + [n])
+  }
+
+  /// Non-NAX (M1-M4) split-K condition.
+  private static func usesSimdSplitK(_ m: Int, _ n: Int, _ k: Int) -> Bool {
     ((m + 15) / 16) * ((n + 15) / 16) <= 1024 && k / 16 >= 8 && k >= max(m, n) && m >= 64 && k % 32 == 0
+  }
+
+  /// On NAX GPUs, batched NN split-K beats Case-1 SIMD split-K when M >= 64 (full NAX bm=64 tile)
+  /// and K is large relative to M,N (e.g. stage2 fc2 [128,4096]x[4096,1024] -> 4-way split on Max/Ultra).
+  private static func naxSplitCount(_ m: Int, _ n: Int, _ k: Int) -> Int {
+    let tmnLimit = isLargeGPU ? 2048 : 1024
+    let hitsSplitK = ((m + 15) / 16) * ((n + 15) / 16) <= tmnLimit && k / 16 >= 8 && k >= max(m, n) && m >= 64 && k % 32 == 0
+    guard hitsSplitK else { return 1 }
+    if isLargeGPU {
+      let baseTiles = ((m + 63) / 64) * ((n + 127) / 128)
+      if baseTiles <= 20 && k % 1024 == 0 && k / 4 >= 256 { return 4 }
+    }
+    return 2
   }
 
   static func onnxDType(_ t: Int) -> DType? {

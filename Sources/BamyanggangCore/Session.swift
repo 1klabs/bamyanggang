@@ -45,7 +45,7 @@ public final class Session {
 
   /// A step on zeros, for the time it takes: for a session that no real frame goes to.
   public func stepBlank() throws {
-    _ = try step(model.blankFrame, seq: nil, start: false)
+    _ = try step(model.blankFrame, seq: nil, start: false, outputRanges: model.defaultSentRanges)
   }
 
   public func reset() {
@@ -78,25 +78,38 @@ public final class Session {
       next = state
     case .mlx(let arrays):
       let feeds = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, MLXArray(frame[$0.name]!, $0.shape, dtype: DrivingModel.dtype($0.dtype))) })
-      let (out, new) = model.step(feeds, state: arrays)
-      eval([out] + new)
-      let all = out.asType(.float32).asArray(Float.self)
-      if all.allSatisfy(\.isFinite) {
-        if let outputRanges {
-          let total = outputRanges.reduce(0) { $0 + $1.count }
-          var sliced = [Float]()
-          sliced.reserveCapacity(total)
-          for r in outputRanges { sliced.append(contentsOf: all[r]) }
-          outputs = sliced
+      if let outputRanges, outputRanges == model.defaultSentRanges {
+        let (sent, finite, new) = model.stepSent(feeds, state: arrays)
+        eval([sent, finite] + new)
+        if finite.item(Bool.self) {
+          outputs = sent.asArray(Float.self)
+          nonFinite = false
         } else {
-          outputs = all
+          outputs = []
+          nonFinite = true
         }
-        nonFinite = false
+        next = .mlx(new)
       } else {
-        outputs = []
-        nonFinite = true
+        let (out, new) = model.step(feeds, state: arrays)
+        eval([out] + new)
+        let all = out.asType(.float32).asArray(Float.self)
+        if all.allSatisfy(\.isFinite) {
+          if let outputRanges {
+            let total = outputRanges.reduce(0) { $0 + $1.count }
+            var sliced = [Float]()
+            sliced.reserveCapacity(total)
+            for r in outputRanges { sliced.append(contentsOf: all[r]) }
+            outputs = sliced
+          } else {
+            outputs = all
+          }
+          nonFinite = false
+        } else {
+          outputs = []
+          nonFinite = true
+        }
+        next = .mlx(new)
       }
-      next = .mlx(new)
     }
 
     guard !nonFinite else {
