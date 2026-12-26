@@ -123,3 +123,33 @@ import Testing
     #expect(cLinear == cRing)
   }
 }
+
+@Test func float32FinitenessAndInputNormLUT() {
+  let vals = (0..<263).map { Float($0) * 0.5 - 50.0 }
+  #expect(vals.withUnsafeBufferPointer { NeuralModel.allFiniteFloat32($0.baseAddress!, count: $0.count) })
+  for idx in [0, 7, 8, 255, 262] {
+    var copy = vals
+    copy[idx] = .nan
+    #expect(!copy.withUnsafeBufferPointer { NeuralModel.allFiniteFloat32($0.baseAddress!, count: $0.count) })
+    copy[idx] = -.infinity
+    #expect(!copy.withUnsafeBufferPointer { NeuralModel.allFiniteFloat32($0.baseAddress!, count: $0.count) })
+  }
+  let mean = Float16(127.5), std = Float16(63.75)
+  let lut = (0..<256).map { (Float16($0) - mean) / std }
+  let bytes = (0..<263).map { UInt8($0 % 256) }
+  var a = [Float16](repeating: 0, count: bytes.count)
+  var b = [Float16](repeating: 0, count: bytes.count)
+  bytes.withUnsafeBufferPointer { sp in
+    lut.withUnsafeBufferPointer { lp in
+      a.withUnsafeMutableBufferPointer { ap in
+        b.withUnsafeMutableBufferPointer { bp in
+          NeuralModel.convertUInt8ToFloat16DualLUT(src: sp.baseAddress!, dstA: ap.baseAddress!, dstB: bp.baseAddress!, lut: lp.baseAddress!, count: bytes.count)
+        }
+      }
+    }
+  }
+  for i in 0..<bytes.count {
+    let want = ((Float16(bytes[i]) - mean) / std).bitPattern
+    #expect(a[i].bitPattern == want && b[i].bitPattern == want)
+  }
+}

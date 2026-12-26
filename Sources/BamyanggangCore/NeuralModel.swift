@@ -23,19 +23,28 @@ public final class NeuralModel {
 
   /// What a session carries between frames, kept as the model takes it.
   final class State {
-    var images = [Float16](repeating: 0, count: 5 * NeuralModel.imageCount)       // 5 slots of [2, 6, 128, 256]
+    var images: [Float16]                                                        // 5 slots of [2, 6, 128, 256]
     var features = [Float16](repeating: 0, count: 128 * NeuralModel.featureCount) // 128 slots of [32, 512]
     var desire = [Float](repeating: 0, count: 132 * 8)
     var desireHead = 0
     var conditionGroups = [Float16](repeating: 0, count: 33 * 8)
     var frame = 0
+
+    init(initialImageValue: Float16 = 0) {
+      images = [Float16](repeating: initialImageValue, count: 5 * NeuralModel.imageCount)
+    }
   }
 
-  static let imageCount = 2 * 6 * 128 * 256, featureCount = 16384, outputCount = 18452
+  static let imageCount = 2 * 6 * 128 * 256, featureCount = 16384, outputCount = 18452, sentCount = 2068
   private let model: MLModel
-  private let images, history, condition, outputBacking: MLMultiArray
+  private let images, history, condition: MLMultiArray
   private let input: MLDictionaryFeatureProvider
   private let predictOptions: MLPredictionOptions
+  /// True when the compiled model returns split `(sent_outputs [1, 2068] fp32, hidden_state [1, 16384] fp16)` directly.
+  private let hasSplitOutputs: Bool
+  /// Optional 256-entry exact Float16 lookup table when `input_norm` (`mean,std`) is offloaded from the ANE graph.
+  private let inputNormLUT: [Float16]?
+  let initialImageValue: Float16
   /// From here on the conditioning values overflow half precision in the graph, and MLX's outputs aren't numbers. The Neural Engine
   /// hides that, and NaN as well, and answers with something that looks fine. So the inputs are checked instead.
   private let conditionLimit: Float
@@ -50,27 +59,50 @@ public final class NeuralModel {
     let configuration = MLModelConfiguration()
     configuration.computeUnits = .cpuAndNeuralEngine
     model = try MLModel(contentsOf: Self.file(in: directory), configuration: configuration)
-    guard let limit = (model.modelDescription.metadata[.creatorDefinedKey] as? [String: String])?["condition_limit"].flatMap(Float.init) else {
+    let meta = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String]
+    guard let limit = meta?["condition_limit"].flatMap(Float.init) else {
       throw NeuralError.unsupported("neural.mlmodelc is from an older tools/coreml/convert.py")
     }
     conditionLimit = limit
-    func array(_ shape: [Int]) throws -> MLMultiArray {
-      let a = try MLMultiArray(shape: shape as [NSNumber], dataType: .float16)
+    if let norm = meta?["input_norm"] {
+      let parts = norm.split(separator: ",").compactMap { Float($0) }
+      guard parts.count == 2, parts[1] != 0 else { throw NeuralError.unsupported("bad input_norm metadata") }
+      let mean = Float16(parts[0]), std = Float16(parts[1])
+      let lut = (0..<256).map { (Float16($0) - mean) / std }
+      inputNormLUT = lut
+      initialImageValue = lut[0]
+    } else {
+      inputNormLUT = nil
+      initialImageValue = 0
+    }
+    let outDesc = model.modelDescription.outputDescriptionsByName
+    hasSplitOutputs = outDesc["sent_outputs"] != nil && outDesc["hidden_state"] != nil
+
+    func array(_ shape: [Int], _ dataType: MLMultiArrayDataType = .float16) throws -> MLMultiArray {
+      let a = try MLMultiArray(shape: shape as [NSNumber], dataType: dataType)
       // filled below as plain memory
       guard a.strides.map(\.intValue) == shape.indices.map({ shape[($0 + 1)...].reduce(1, *) }) else { throw NeuralError.unsupported("Core ML array layout") }
       return a
     }
-    (images, history, condition, outputBacking) = (
+    (images, history, condition) = (
       try array([1, 24, 128, 256]),
       try array([1, 8, 32, 512]),
-      try array([1, 9, 204]),
-      try array([1, Self.outputCount])
+      try array([1, 9, 204])
     )
     input = try MLDictionaryFeatureProvider(dictionary: ["images": images, "history": history, "condition": condition])
     let opts = MLPredictionOptions()
-    opts.outputBackings = ["outputs": outputBacking]
+    if hasSplitOutputs {
+      opts.outputBackings = [
+        "sent_outputs": try array([1, Self.sentCount], .float32),
+        "hidden_state": try array([1, Self.featureCount], .float16),
+      ]
+    } else {
+      opts.outputBackings = ["outputs": try array([1, Self.outputCount], .float16)]
+    }
     predictOptions = opts
   }
+
+  func makeState() -> State { State(initialImageValue: initialImageValue) }
 
   /// Slower than this, the Neural Engine isn't what runs the model: Core ML falls back to the CPU without saying so when the engine's
   /// compiler refuses a model, and a frame takes 240 ms then (M4), not 20.
@@ -79,7 +111,7 @@ public final class NeuralModel {
   /// Throws unless the model in `directory` runs on this Mac's Neural Engine. The first time, macOS compiles it for the chip, which takes a while.
   public static func check(_ directory: URL) throws {
     guard supported.contains(try GraphSpec.load(from: directory).digest) else { throw NeuralError.unsupported("not a graph the Neural Engine is set up for") }
-    let model = try NeuralModel(directory: directory), state = State()
+    let model = try NeuralModel(directory: directory), state = model.makeState()
     let frame = ["new_img": Data(count: imageCount), "desire": Data(count: 32), "traffic_convention": Data(count: 8), "action_t": Data(count: 8)]
     try check(fastest: (0..<5).map { _ in
       let start = now()
@@ -123,8 +155,16 @@ public final class NeuralModel {
         // eliminating 786 KB of redundant memcpy.
         image.withUnsafeBytes { raw in
           let src = raw.bindMemory(to: UInt8.self).baseAddress!
-          Self.convertUInt8ToFloat16Dual(src: src, dstA: nowBase, dstB: dst + camera, count: camera)
-          Self.convertUInt8ToFloat16Dual(src: src + camera, dstA: nowBase + camera, dstB: dst + 3 * camera, count: camera)
+          if let lut = inputNormLUT {
+            lut.withUnsafeBufferPointer { lutBuf in
+              let lp = lutBuf.baseAddress!
+              Self.convertUInt8ToFloat16DualLUT(src: src, dstA: nowBase, dstB: dst + camera, lut: lp, count: camera)
+              Self.convertUInt8ToFloat16DualLUT(src: src + camera, dstA: nowBase + camera, dstB: dst + 3 * camera, lut: lp, count: camera)
+            }
+          } else {
+            Self.convertUInt8ToFloat16Dual(src: src, dstA: nowBase, dstB: dst + camera, count: camera)
+            Self.convertUInt8ToFloat16Dual(src: src + camera, dstA: nowBase + camera, dstB: dst + 3 * camera, count: camera)
+          }
         }
       }
     }
@@ -169,13 +209,59 @@ public final class NeuralModel {
     }
 
     let t1 = Self.now()
-    guard let out = try caller.run({ [model, input, predictOptions] in try model.prediction(from: input, options: predictOptions) })
-      .featureValue(for: "outputs")?.multiArrayValue,
+    let prediction = try caller.run { [model, input, predictOptions] in try model.prediction(from: input, options: predictOptions) }
+    let t2 = Self.now()
+    defer { lastTimes = ((t1 - t0) * 1e3, (t2 - t1) * 1e3, (Self.now() - t2) * 1e3) }
+
+    if hasSplitOutputs {
+      guard let sentArr = prediction.featureValue(for: "sent_outputs")?.multiArrayValue,
+            let hiddenArr = prediction.featureValue(for: "hidden_state")?.multiArrayValue,
+            sentArr.count == Self.sentCount, sentArr.dataType == .float32, sentArr.strides.last == 1,
+            hiddenArr.count == Self.featureCount, hiddenArr.dataType == .float16, hiddenArr.strides.last == 1 else {
+        throw NeuralError.unsupported("Core ML split outputs")
+      }
+      return sentArr.withUnsafeBytes { sentRaw in
+        let sentPtr = sentRaw.bindMemory(to: Float.self).baseAddress!
+        guard Self.allFiniteFloat32(sentPtr, count: Self.sentCount) else { return ([], true) }
+        return hiddenArr.withUnsafeBytes { hidRaw in
+          let hidBits = hidRaw.bindMemory(to: UInt16.self).baseAddress!
+          guard Self.allFiniteFloat16(hidBits, count: Self.featureCount) else { return ([], true) }
+          state.features.withUnsafeMutableBytes {
+            _ = memcpy($0.baseAddress! + (n % 128) * Self.featureCount * 2, hidRaw.baseAddress!, Self.featureCount * 2)
+          }
+          state.frame = n + 1
+          if let ranges, ranges == [0..<2066, 18450..<18452] {
+            let result = [Float](unsafeUninitializedCapacity: Self.sentCount) { buf, initializedCount in
+              memcpy(buf.baseAddress!, sentPtr, Self.sentCount * 4)
+              initializedCount = Self.sentCount
+            }
+            return (result, false)
+          }
+          // Reconstruct full 18,452 outputs (or custom range) for legacy callers / neural-bench.
+          let hidHalf = hidRaw.bindMemory(to: Float16.self).baseAddress!
+          let full = [Float](unsafeUninitializedCapacity: Self.outputCount) { buf, initializedCount in
+            memcpy(buf.baseAddress!, sentPtr, 2066 * 4)
+            Self.convertFloat16ToFloat32(src: hidHalf, dst: buf.baseAddress! + 2066, count: Self.featureCount)
+            buf[18450] = sentPtr[2066]
+            buf[18451] = sentPtr[2067]
+            initializedCount = Self.outputCount
+          }
+          if let ranges {
+            let total = ranges.reduce(0) { $0 + $1.count }
+            var sliced = [Float]()
+            sliced.reserveCapacity(total)
+            for r in ranges { sliced.append(contentsOf: full[r]) }
+            return (sliced, false)
+          }
+          return (full, false)
+        }
+      }
+    }
+
+    guard let out = prediction.featureValue(for: "outputs")?.multiArrayValue,
       out.count == Self.outputCount, out.dataType == .float16, out.strides.last == 1 else {
       throw NeuralError.unsupported("Core ML outputs")
     }
-    let t2 = Self.now()
-    defer { lastTimes = ((t1 - t0) * 1e3, (t2 - t1) * 1e3, (Self.now() - t2) * 1e3) }
     return out.withUnsafeBytes { raw in
       let bitsPtr = raw.bindMemory(to: UInt16.self).baseAddress!
       guard Self.allFiniteFloat16(bitsPtr, count: Self.outputCount) else {
@@ -263,6 +349,53 @@ public final class NeuralModel {
       dst[i] = Float(src[i])
       i += 1
     }
+  }
+
+  /// Exact LUT-based UInt8 -> normalized Float16 written to two destinations in a single pass.
+  @inline(__always)
+  static func convertUInt8ToFloat16DualLUT(
+    src: UnsafePointer<UInt8>,
+    dstA: UnsafeMutablePointer<Float16>,
+    dstB: UnsafeMutablePointer<Float16>,
+    lut: UnsafePointer<Float16>,
+    count: Int
+  ) {
+    var i = 0
+    let end = count & ~7
+    while i < end {
+      let v = SIMD8<Float16>(
+        lut[Int(src[i])], lut[Int(src[i + 1])], lut[Int(src[i + 2])], lut[Int(src[i + 3])],
+        lut[Int(src[i + 4])], lut[Int(src[i + 5])], lut[Int(src[i + 6])], lut[Int(src[i + 7])]
+      )
+      UnsafeMutableRawPointer(dstA + i).storeBytes(of: v, as: SIMD8<Float16>.self)
+      UnsafeMutableRawPointer(dstB + i).storeBytes(of: v, as: SIMD8<Float16>.self)
+      i += 8
+    }
+    while i < count {
+      let v = lut[Int(src[i])]
+      dstA[i] = v
+      dstB[i] = v
+      i += 1
+    }
+  }
+
+  /// IEEE-754 binary32 finiteness scan: a Float32 is NaN or +/-Inf iff `(bits & 0x7F800000) == 0x7F800000`.
+  @inline(__always)
+  static func allFiniteFloat32(_ ptr: UnsafePointer<Float>, count: Int) -> Bool {
+    let bitsPtr = UnsafeRawPointer(ptr).assumingMemoryBound(to: UInt32.self)
+    let expMask = SIMD8<UInt32>(repeating: 0x7F80_0000)
+    var i = 0
+    let simdEnd = count & ~7
+    while i < simdEnd {
+      let v = UnsafeRawPointer(bitsPtr + i).loadUnaligned(as: SIMD8<UInt32>.self)
+      if any((v & expMask) .== expMask) { return false }
+      i += 8
+    }
+    while i < count {
+      if (bitsPtr[i] & 0x7F80_0000) == 0x7F80_0000 { return false }
+      i += 1
+    }
+    return true
   }
 
   /// IEEE-754 binary16 finiteness scan: a Float16 is NaN or +/-Inf iff `(bits & 0x7C00) == 0x7C00`.

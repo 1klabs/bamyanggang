@@ -25,7 +25,7 @@ public final class Session {
   }
 
   private static func initialState(_ model: DrivingModel) -> State {
-    if let neural = model.neural { .neural(neural, NeuralModel.State()) } else { .mlx(model.initialState()) }
+    if let neural = model.neural { .neural(neural, neural.makeState()) } else { .mlx(model.initialState()) }
   }
 
   /// Neural Engine only: the last step's parts, in ms.
