@@ -19,7 +19,9 @@ Key ANE optimizations & accuracy protections:
   in its UInt8->Float16 LUT during frame preparation, eliminating 2 full-image ANE passes.
 - A policy stack whose last transformer block is only read at one token computes that block's query, attention row and MLP for
   that token alone; keys and values still cover every token (`--no-single-query` turns this off).
-- Attention is one macOS 15 `scaled_dot_product_attention` op, with the mean key still subtracted first (`--no-sdpa`).
+- Unmasked attentions (spatial blocks and single-query final temporal rows) use macOS 15 `scaled_dot_product_attention`,
+  with the mean key still subtracted first (`--no-sdpa`); masked blocks keep explicit matmul+mask+softmax because Core ML's
+  iOS18 ANE SDPA lowering drops constant masks.
 - Queries, keys and values are reshaped and transposed together, then split: a third of the transposes (`--no-packed-qkv`).
 - The conditioning is projected once per frame and added to the projected features, instead of being tiled over the 32 tokens
   and concatenated to them (`--no-factor-cond`).
@@ -280,7 +282,9 @@ def split_heads(x, parts, S, H, D):      # [1, S, parts * H * D] -> parts of [1,
     return [mb.transpose(x=mb.reshape(x=p, shape=[1, S, H, D]), perm=[0, 2, 1, 3]) for p in mb.split(x=x, num_splits=parts, axis=-1)]
 def attend(q, k, v, att, blocked):      # keys less their mean: the same probabilities from scores small enough for fp16
     k = mb.sub(x=k, y=mb.reduce_mean(x=k, axes=[-2], keep_dims=True)); mask = None if blocked is None else np.where(blocked, np.float16(-4e4), np.float16(0))
-    if att['fused']: return mb.scaled_dot_product_attention(query=q, key=k, value=v, **({} if mask is None else {'attn_mask': mask}))
+    # Core ML's iOS18 ANE lowering of scaled_dot_product_attention drops constant masks (NK-7: 5.74% driving error across
+    # bool/-1e4/-4e4/-inf masks), whereas unmasked SDPA (spatial blocks + single-query final temporal rows) is exact.
+    if att['fused'] and blocked is None: return mb.scaled_dot_product_attention(query=q, key=k, value=v)
     scores = mb.mul(x=mb.matmul(x=q, y=k, transpose_y=True), y=np.float16(att['scale']))
     return mb.matmul(x=mb.softmax(x=scores if mask is None else mb.add(x=scores, y=mask), axis=-1), y=v)
 def one_token(x, b):      # a transformer block of which only one token's result is read: [1, S, C] -> [1, C]

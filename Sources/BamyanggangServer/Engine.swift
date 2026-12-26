@@ -64,9 +64,10 @@ public actor Engine {
   private var standingBy: Task<Void, Never>?
   /// when a client last asked whether the server is ready
   private var readyAsked: [String?: UInt64] = [:]
-  /// macOS can evict an idle Neural Engine model after 5–15 s on M2. Tune the interval per machine.
+  /// macOS evicts an idle Neural Engine model after 5–15 s (measured cliff between 5 s and 7 s on M5 Max).
+  /// Stepping every 3.5 s stays safely below the 5 s cliff while cutting frame collision probability and idle power 3.5x vs 1 s.
   private static let standByStep: Duration = {
-    let ms = ProcessInfo.processInfo.environment["BAMYANGGANG_STANDBY_MS"].flatMap(Int.init) ?? 1_000
+    let ms = ProcessInfo.processInfo.environment["BAMYANGGANG_STANDBY_MS"].flatMap(Int.init) ?? 3_500
     return .milliseconds(min(30_000, max(250, ms)))
   }()
   private static let standByFor = Duration.seconds(120)
