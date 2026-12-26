@@ -60,7 +60,7 @@ final class ServerController {
       updatePower()
     }
   }
-  /// Keeps macOS's own work off the Neural Engine while frames come (see `InUse`).
+  /// Keeps macOS's own work off the Neural Engine while frames come, and for a model on it from the comma's connection on (see `InUse`).
   var holdsOffAnalysis: Bool {
     didSet {
       UserDefaults.standard.set(holdsOffAnalysis, forKey: "holdsOffAnalysis")
@@ -178,7 +178,7 @@ final class ServerController {
     let modelDirectory = URL(fileURLWithPath: profile.path)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
-    serverTask = Task.detached { [weak self] in
+    serverTask = Task.detached(priority: .high) { [weak self] in  // what the server does with a frame takes it from here
       await previous?.value
       // Once cancelled the state is stop()'s, or the next start()'s, to set.
       let update = { @Sendable (change: @escaping @MainActor (ServerController) -> Void) in

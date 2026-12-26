@@ -14,7 +14,7 @@ comma (modeld)                                      Mac (Bamyanggang.app)
   warp ─┬─ submit new_img + desire/tc/action_t ──HTTP──▶ POST /v2/models/driving_policy/infer
         │                                               state_* kept per sequence, next_state_* fed back
         └─ local model (~28ms on mici)                  big model on MLX (~26ms on M5)
-  collect (≤40ms after submit) ◀──────────────────────  outputs (18452 x fp32)
+  collect (≤100ms after submit) ◀─────────────────────  outputs (2068 x fp32)
   big outputs if warm & on time, else local
 ```
 
@@ -160,6 +160,17 @@ Both versions as servers on the M2, one at a time in turns, with frames of a rea
 
 The job and the programs are stand-ins that run at utility, as `mediaanalysisd` does. On two drives with the M2 and v0.1.4 since (85 and 30 minutes, 137,777
 frames, the Mac's own log), the model took 20.3 ms on average. After the first frame, and one more after 15 s without any, no step took longer than 30 ms.
+v0.1.5 has not been driven with yet.
+
+### Other programs on the CPU
+
+Around the model's step the app takes a frame in, decodes it and sends the answer. Until v0.1.4 that ran at the priority of any other program; now it goes
+before them. Both versions on the M2, in turns, with 8 busy programs beside them (1,320 frames each; here a frame arrives over 3.4 ms, as through a cable):
+
+| | v0.1.4: median, P99, longest | v0.1.5 |
+| --- | --- | --- |
+| Round trip | 26.4 ms, 32.9 ms, 42.0 ms | 26.3 ms, **26.7 ms, 26.9 ms** |
+| Of it outside the model and the cable | 0.5 ms, 4.2 ms, 10.8 ms | 0.3 ms, **0.4 ms, 0.5 ms** |
 
 ### The first frame of a drive
 
@@ -175,7 +186,7 @@ and the next frame has to wait until it is back. Springbock on the M2, seven tri
 After hours it is longer: a drive with the M2 that began seven hours after the last one had to wait 351 ms for its first frame.
 
 So from a comma's connection until its first frame such a model runs on zeros once a second, for two minutes at most (`standBy` in `Engine.swift`). With 24 s
-in between, over HTTP on the M2 itself, the first answer takes **34 ms on average (26 to 41) instead of 64 (57 to 73)**, five tries each in turns. modeld
+in between, over HTTP on the M2 itself, the first answer takes **31 ms on average (28 to 39) instead of 67 (61 to 77)**, five tries each in turns. modeld
 waits 100 ms for an answer. Then the comma's own small model drives, and it takes the big one back only after more than six seconds in which every answer came
 before the next frame.
 

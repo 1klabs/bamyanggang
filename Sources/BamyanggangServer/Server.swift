@@ -34,7 +34,7 @@ public enum Server {
     defer { if let wired { Task { _ = await wired.end() } } }
 
     try await engine.warmup()
-    let thermals = Task { await engine.monitorThermals() }
+    let thermals = Task(priority: .medium) { await engine.monitorThermals() }
     defer {
       thermals.cancel()
       Task { await engine.endStandBy() }
@@ -52,7 +52,7 @@ public enum Server {
     let router = Router(context: BamyanggangContext.self)
 
     router.get("/v2") { _, _ in
-      try json(ServerMetadataResponse(name: "bamyanggang", version: "0.1.4", extensions: OpenInference.extensions))
+      try json(ServerMetadataResponse(name: "bamyanggang", version: "0.1.5", extensions: OpenInference.extensions))
     }
     router.get("/v2/health/live") { _, _ in HTTPResponse.Status.ok }
     router.get(RouterPath(ServerStatus.path)) { _, _ in try json(await engine.serverStatus()) }
