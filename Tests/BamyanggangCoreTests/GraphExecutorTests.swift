@@ -18,7 +18,7 @@ private func run(_ nodes: String, inputs: [String: MLXArray], weights: [String: 
 
 /// `run`, also returning which groups of nodes were emitted as one op.
 private func runFused(_ nodes: String, inputs: [String: MLXArray], weights: [String: MLXArray],
-                      fusions: Set<GraphExecutor.Fusion> = Set(GraphExecutor.Fusion.allCases)
+                      fusions: GraphExecutor.Fusions = .all
 ) throws -> (y: MLXArray, fused: [GraphExecutor.Fusion: Int]) {
   let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -285,4 +285,143 @@ func fusedDepthwiseNorm(shape: [Int]) throws {
   #expect(fused.fused == [.gemms: 1] && fused.y.shape == ref.shape && maxError(fused.y, ref) < 5e-3)
   let separate = try runFused(nodes, inputs: ["x": x], weights: weights, fusions: [])
   #expect(separate.fused.isEmpty && maxError(separate.y, ref) < 5e-3)
+}
+
+// MARK: - policy graph cuts
+
+/// JSON for a node whose first output is also its name.
+private func policyNode(_ op: String, _ name: String, _ inputs: [String], _ attrs: String = "{}",
+                        outputs: [String]? = nil) -> String {
+  #"{"op":"\#(op)","domain":"","name":"\#(name)","inputs":\#(inputs),"outputs":\#(outputs ?? [name]),"attrs":\#(attrs)}"#
+}
+
+private func checkPolicy(_ nodes: [String], _ inputs: [String: MLXArray], _ weights: [String: MLXArray],
+                         _ enabled: GraphExecutor.Fusions, expected: [GraphExecutor.Fusion: Int]) throws {
+  let json = nodes.joined(separator: ",")
+  let actual = try runFused(json, inputs: inputs, weights: weights, fusions: enabled)
+  let reference = try runFused(json, inputs: inputs, weights: weights, fusions: [])
+  #expect(actual.fused == expected)
+  #expect(reference.fused.isEmpty)
+  #expect(actual.y.dtype == reference.y.dtype)
+  try #require(actual.y.shape == reference.y.shape)
+  #expect(maxError(actual.y, reference.y) < (reference.y.dtype == .float16 ? 5e-3 : 1e-4))
+}
+
+/// No mask, a partially visible interior row and a fully visible final row.
+@Test(arguments: [false, true], ["none", "partial", "full"])
+func singleQueryPolicy(half: Bool, mask: String) throws {
+  let dtype: DType = half ? .float16 : .float32
+  // At 64 tokens the full output projection and fc2 use packed split-K on NAX.
+  let s = mask == "full" ? 64 : 12, d = 128, h = 2, head = 64
+  var seed: UInt64 = 0
+  func random(_ shape: [Int], _ scale: Float = 0.04) -> MLXArray {
+    seed += 1
+    return MLXRandom.normal(shape, scale: scale, key: MLXRandom.key(seed)).asType(dtype)
+  }
+  let inputs = ["x": random([1, s, d], 0.5)]
+  var weights = [
+    "shape": MLXArray([1, s, 3, h, head].map(Int32.init)), "merged": MLXArray([1, s, d].map(Int32.init)),
+    "index": MLXArray(Int32(mask == "partial" ? 3 : -1)), "scale": MLXArray(Float(0.125)).asType(dtype),
+    "nw": MLXArray.ones([d], dtype: dtype), "nb": random([d]),
+    "hw": MLXArray.ones([head], dtype: dtype), "hb": random([head]),
+  ]
+  var nodes = [policyNode("LayerNormalization", "ln1", ["x", "nw", "nb"])]
+  func dense(_ input: String, _ name: String, _ k: Int, _ n: Int) {
+    weights[name + "W"] = random([k, n])
+    weights[name + "B"] = random([n])
+    nodes.append(policyNode("MatMul", name + "M", [input, name + "W"]))
+    nodes.append(policyNode("Add", name, [name + "B", name + "M"]))
+  }
+  dense("ln1", "qkv", d, 3 * d)
+  nodes += [
+    policyNode("Reshape", "r", ["qkv", "shape"]),
+    policyNode("Transpose", "t", ["r"], #"{"perm":[2,0,3,1,4]}"#),
+    policyNode("Split", "split", ["t"], #"{"axis":0,"num_outputs":3}"#, outputs: ["sq", "sk", "sv"]),
+  ]
+  for part in ["q", "k", "v"] {
+    nodes.append(policyNode("Squeeze", part, ["s" + part], #"{"axes":[0]}"#))
+  }
+  let masked = mask != "none"
+  if masked {
+    weights["visible"] = tril(MLXArray.ones([s, s])).asType(.bool)
+    weights["low"] = MLXArray(mask == "full" ? Float(-65504) : -Float.infinity).asType(dtype)
+    nodes += [
+      policyNode("LayerNormalization", "qn", ["q", "hw", "hb"]),
+      policyNode("LayerNormalization", "kn", ["k", "hw", "hb"]),
+      policyNode("Not", "blocked", ["visible"]),
+    ]
+  }
+  nodes += [
+    policyNode("Transpose", "kt", [masked ? "kn" : "k"], #"{"perm":[0,1,3,2]}"#),
+    policyNode("MatMul", "scores", [masked ? "qn" : "q", "kt"]),
+    policyNode("Mul", "scaled", ["scores", "scale"]),
+  ]
+  if masked { nodes.append(policyNode("Where", "masked", ["blocked", "low", "scaled"])) }
+  nodes += [
+    policyNode("Softmax", "p", [masked ? "masked" : "scaled"]),
+    policyNode("MatMul", "av", ["p", "v"]),
+    policyNode("Transpose", "at", ["av"], #"{"perm":[0,2,1,3]}"#),
+    policyNode("Reshape", "a", ["at", "merged"]),
+  ]
+  dense("a", "proj", d, d)
+  nodes.append(policyNode("Add", "mid", ["x", "proj"]))
+  nodes.append(policyNode("LayerNormalization", "ln2", ["mid", "nw", "nb"]))
+  dense("ln2", "up", d, 2 * d)
+  nodes.append(policyNode("Gelu", "gelu", ["up"], #"{"approximate":"tanh"}"#))
+  dense("gelu", "down", 2 * d, d)
+  nodes.append(policyNode("Add", "end", ["down", "mid"]))
+  nodes.append(policyNode("Gather", "y", ["end", "index"], #"{"axis":1}"#))
+  try checkPolicy(nodes, inputs, weights, mask == "full" ? .singleQuery : .all, expected: [.singleQuery: 1])
+
+  if mask == "partial" {
+    // Another reader needs the complete intermediate residual.
+    nodes.append(policyNode("Identity", "alsoMid", ["mid"]))
+    try checkPolicy(nodes, inputs, weights, .all, expected: [.qkv: 1])
+  } else if mask == "full" {
+    // A finite fill must be preserved when the selected row actually uses it.
+    weights["index"] = MLXArray(Int32(0))
+    weights["low"] = MLXArray(Float(-1)).asType(dtype)
+    try checkPolicy(nodes, inputs, weights, .singleQuery, expected: [:])
+  } else if mask == "none" {
+    // A vector index preserves the sequence dimension.
+    weights["index"] = MLXArray([Int32(1)])
+    try checkPolicy(nodes, inputs, weights, .singleQuery, expected: [:])
+  }
+}
+
+@Test(arguments: [false, true], [false, true])
+func factoredPolicyCondition(half: Bool, flatten: Bool) throws {
+  let dtype: DType = half ? .float16 : .float32
+  func random(_ shape: [Int], _ seed: UInt64) -> MLXArray {
+    MLXRandom.normal(shape, scale: 0.2, key: MLXRandom.key(seed)).asType(dtype)
+  }
+  let inputs = ["x": random([1, 3, 8, 32], 1), "cond": random([1, 3, 1, 12], 2)]
+  let weights = [
+    "shape": MLXArray([Int32(1), 1, 8, 1]), "flat": MLXArray([Int32(1), 24, 44]),
+    "w": random([44, 32], 3), "b": random([32], 4), "w2": random([44, 32], 5), "b2": random([32], 6),
+  ]
+  var nodes = [
+    policyNode("Expand", "wide", ["cond", "shape"]),
+    policyNode("Concat", "cat", ["x", "wide"], #"{"axis":-1}"#),
+  ]
+  if flatten { nodes.append(policyNode("Reshape", "r", ["cat", "flat"])) }
+  let joined = flatten ? "r" : "cat"
+  nodes += [policyNode("MatMul", "mm", [joined, "w"]), policyNode("Add", "a", ["mm", "b"])]
+  let finish = policyNode("Identity", "y", ["a"])
+  try checkPolicy(nodes + [finish], inputs, weights, .factorCond, expected: [.factorCond: 1])
+
+  if !flatten {
+    // The actual graph shares the 4D Concat between two policy stacks.
+    nodes += [
+      policyNode("MatMul", "mm2", [joined, "w2"]), policyNode("Add", "a2", ["b2", "mm2"]),
+      policyNode("Add", "y", ["a", "a2"]),
+    ]
+    try checkPolicy(nodes, inputs, weights, .all, expected: [.factorCond: 2])
+    nodes.append(policyNode("Identity", "other", ["cat"]))
+    try checkPolicy(nodes, inputs, weights, .all, expected: [:])
+  } else {
+    var untiled = inputs
+    untiled["cond"] = random([1, 3, 8, 12], 7)
+    try checkPolicy(nodes + [finish], untiled, weights, .all, expected: [:])
+  }
 }

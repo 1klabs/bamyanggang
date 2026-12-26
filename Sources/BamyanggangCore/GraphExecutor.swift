@@ -39,7 +39,17 @@ public final class GraphExecutor {
 
   /// Rewrites that emit several nodes as one op (see `FusedNodes`).
   public enum Fusion: String, CaseIterable, Sendable {
-    case depthwiseNorm, splitResidual, qkv, gemms
+    case depthwiseNorm, splitResidual, qkv, gemms, singleQuery, factorCond
+  }
+
+  public struct Fusions: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    fileprivate init(_ kind: Fusion) { rawValue = 1 << Fusion.allCases.firstIndex(of: kind)! }
+    public static let depthwiseNorm = Self(.depthwiseNorm), splitResidual = Self(.splitResidual)
+    public static let qkv = Self(.qkv), gemms = Self(.gemms)
+    public static let singleQuery = Self(.singleQuery), factorCond = Self(.factorCond)
+    public static let all = Self(Fusion.allCases.map(Self.init))
   }
   /// The node each fused group runs in place of (its anchor) -> the group.
   private var fused: [String: FusedNodes] = [:]
@@ -48,7 +58,12 @@ public final class GraphExecutor {
   /// How many groups of each kind the last `run` emitted fused, rather than node by node.
   public private(set) var fusedCounts: [Fusion: Int] = [:]
 
-  public init(directory: URL, fusions: Set<Fusion> = Set(Fusion.allCases)) throws {
+  /// Keep callers with an existing Set<Fusion> working alongside the option flags.
+  public convenience init<S: Sequence & SetAlgebra>(directory: URL, fusions: S) throws where S.Element == Fusion {
+    try self.init(directory: directory, fusions: Fusions(fusions.map(Fusions.init)))
+  }
+
+  public init(directory: URL, fusions: Fusions = .all) throws {
     spec = try GraphSpec.load(from: directory)
     weights = try loadArrays(url: directory.appending(path: "weights.safetensors"))
     for (name, w) in weights where (w.dtype == .int64 || w.dtype == .int32) && w.size <= 64 {
@@ -59,9 +74,11 @@ public final class GraphExecutor {
     prepareConvWeights()
     try foldConstants()
     attention = findAttention()
-    findBiasedMatMuls()
-    prepareMatMulWeights()
-    findFusions(fusions)
+    let users = consumers()
+    let next = users.compactMapValues { $0.count == 1 ? $0[0] : nil }
+    findBiasedMatMuls(next)
+    let widths = prepareMatMulWeights()
+    findFusions(fusions, next: next, users: users, featureWidths: widths)
   }
 
   /// Nodes whose inputs are all constants (masks, position embeddings, ...) give the same result
@@ -105,20 +122,19 @@ public final class GraphExecutor {
     eval(Array(weights.values))
   }
 
-  /// Value name -> the one node input it feeds. Values used more than once, or that are graph outputs, are left out.
-  private func soleConsumers() -> [String: NodeSpec] {
+  /// Value name -> node inputs it feeds. Exclude graph outputs from all consumer-based rewrites.
+  private func consumers() -> [String: [NodeSpec]] {
     var consumers: [String: [NodeSpec]] = [:]
     for node in spec.nodes where !folded.contains(node.name) {
       for inp in node.inputs where !inp.isEmpty { consumers[inp, default: []].append(node) }
     }
     for output in spec.outputs { consumers[output.name] = nil }
-    return consumers.compactMapValues { $0.count == 1 ? $0[0] : nil }
+    return consumers
   }
 
   /// Finds `MatMul(x, W) + bias` where `W` is a 2D constant weight (not int8 or attention) and `bias` is a 1D
   /// constant of matching output width, so `addMM` can fuse the bias add into the GEMM epilogue.
-  private func findBiasedMatMuls() {
-    let soleConsumer = soleConsumers()
+  private func findBiasedMatMuls(_ soleConsumer: [String: NodeSpec]) {
     for node in spec.nodes where node.op == "MatMul" && !folded.contains(node.name) {
       guard attention[node.name] == nil, int8[node.inputs[1]] == nil else { continue }
       guard let w = weights[node.inputs[1]], w.ndim == 2 else { continue }
@@ -134,18 +150,23 @@ public final class GraphExecutor {
   /// Pre-transposes 2D MatMul weights to `[N, K]` for `addMM` / non-split-K NT GEMMs, or pre-packs
   /// small-M large-K weights into contiguous `[splits, K/splits, N]` for batched NAX split-K (where NN
   /// beats NT by up to 57% on M5 Max).
-  private func prepareMatMulWeights() {
+  private func prepareMatMulWeights() -> [String: Int] {
     let others = Set(spec.nodes.flatMap { $0.op == "MatMul" ? Array($0.inputs.prefix(1)) : $0.inputs })
       .union(spec.outputs.map(\.name))
 
     // Infer static M for each MatMul node via lazy shape propagation (zero GPU eval).
     var matMulM: [String: Int] = [:]
+    var featureWidths: [String: Int] = [:]
+    for input in spec.inputs { featureWidths[input.name] = input.shape.last }
     if Self.hasNAX {
       var shapeEnv = weights
       for inp in spec.inputs {
         shapeEnv[inp.name] = MLXArray.zeros(inp.shape, dtype: DrivingModel.dtype(inp.dtype))
       }
       for node in spec.nodes where !folded.contains(node.name) {
+        if node.op == "Concat", let feature = node.inputs.first {
+          featureWidths[feature] = shapeEnv[feature]?.shape.last
+        }
         if node.op == "MatMul", let a = shapeEnv[node.inputs[0]], let w = weights[node.inputs[1]], w.ndim == 2, a.ndim >= 2 {
           let k = w.dim(0)
           if k > 0 && a.dim(-1) == k { matMulM[node.name] = a.size / k }
@@ -186,6 +207,7 @@ public final class GraphExecutor {
       }
     }
     if !evalList.isEmpty { eval(evalList) }
+    return featureWidths
   }
 
   /// Nodes that run as one op. Matched on the wiring and the weights at load; `emitFused` checks the shapes and
@@ -200,6 +222,8 @@ public final class GraphExecutor {
       case qkv(shape: [Int], outputs: [String])
       /// Gemms on the same input, weights and biases concatenated along the output; `cuts` separate them.
       case gemms(weight: MLXArray, bias: MLXArray, cuts: [Int])
+      case singleQuery(SingleQuery)
+      case factorCond([ConditionProjection])
     }
     let op: Op
     let nodes: [NodeSpec]  // in graph order
@@ -210,20 +234,37 @@ public final class GraphExecutor {
       case .splitResidual: .splitResidual
       case .qkv: .qkv
       case .gemms: .gemms
+      case .singleQuery: .singleQuery
+      case .factorCond: .factorCond
       }
     }
   }
 
-  private func findFusions(_ enabled: Set<Fusion>) {
-    let next = soleConsumers()
+  private func findFusions(_ enabled: Fusions, next: [String: NodeSpec], users: [String: [NodeSpec]],
+                           featureWidths: [String: Int]) {
     var prepared: [MLXArray] = []
     func add(_ op: FusedNodes.Op, _ nodes: [NodeSpec], anchor: NodeSpec) {
       fused[anchor.name] = FusedNodes(op: op, nodes: nodes)
       fusedAway.formUnion(nodes.map(\.name).filter { $0 != anchor.name })
     }
 
+    // Reserve whole blocks before matching smaller groups such as the QKV split.
+    if int8.isEmpty && !enabled.isDisjoint(with: [.singleQuery, .factorCond]) {
+      for node in spec.nodes where !folded.contains(node.name) && !fusedAway.contains(node.name) {
+        if enabled.contains(.singleQuery), node.op == "LayerNormalization",
+           let (nodes, block) = matchSingleQuery(node, next, users) {
+          prepared += [block.q.w, block.q.b, block.kv.w, block.kv.b, block.proj.w, block.fc1.w, block.fc2.w]
+          add(.singleQuery(block), nodes, anchor: node)
+        } else if enabled.contains(.factorCond), node.op == "Expand",
+                  let (nodes, projections) = matchCondition(node, next, users, featureWidths) {
+          prepared += projections.flatMap { [$0.feature.w, $0.condition] }
+          // The feature branch need only be available at the Concat.
+          add(.factorCond(projections), nodes, anchor: nodes[1])
+        }
+      }
+    }
     var gemms: [String: [NodeSpec]] = [:]
-    for node in spec.nodes where !folded.contains(node.name) {
+    for node in spec.nodes where !folded.contains(node.name) && !fusedAway.contains(node.name) && fused[node.name] == nil {
       switch node.op {
       case "Conv" where enabled.contains(.depthwiseNorm):
         guard let (nodes, weight, eps) = matchDepthwiseNorm(node, next) else { continue }
@@ -301,6 +342,190 @@ public final class GraphExecutor {
     return ([reshape, permute, split] + squeezes, shape)
   }
 
+  private static func gelu(_ x: MLXArray, approximate: Bool) -> MLXArray {
+    if approximate {
+      let c = Float((2 / Double.pi).squareRoot())
+      return 0.5 * x * (1 + tanh(c * (x + 0.044715 * x * x * x)))
+    }
+    return 0.5 * x * (1 + erf(x * Float(1 / 2.0.squareRoot())))
+  }
+
+  /// The full-sequence projection or MLP may have a split-K weight. Restore its
+  /// original matrix before preparing a contiguous [N, K] weight for one row.
+  private struct Dense {
+    let w, b: MLXArray
+    func callAsFunction(_ x: MLXArray) -> MLXArray { GraphExecutor.addMM2D(b, x, w.T) }
+  }
+
+  private func dense(_ mat: NodeSpec, _ next: [String: NodeSpec]) -> (add: NodeSpec, layer: Dense)? {
+    guard mat.op == "MatMul", let pair = biasedMatMuls[mat.name], let add = next[mat.outputs[0]],
+          let bias = weights[pair.bias], bias.size > 0, let w = weights[mat.inputs[1]], w.dtype == .float16 || w.dtype == .float32
+    else { return nil }
+    let wt = transposed.contains(mat.inputs[1]) ? w : contiguous(w.reshaped([-1, bias.size]).T)
+    return (add, Dense(w: wt, b: bias))
+  }
+
+  private struct Norm {
+    let weight: MLXArray
+    let bias: MLXArray?
+    let eps: Float
+    func callAsFunction(_ x: MLXArray) -> MLXArray {
+      MLXFast.layerNorm(x, weight: weight.asType(x.dtype), bias: bias?.asType(x.dtype), eps: eps)
+    }
+  }
+
+  private func norm(_ node: NodeSpec, width: Int, rank: Int) -> Norm? {
+    guard node.op == "LayerNormalization", node.outputs.count == 1, (2...3).contains(node.inputs.count),
+          [-1, rank - 1].contains(node.int("axis") ?? -1), let weight = weights[node.inputs[1]], weight.shape == [width]
+    else { return nil }
+    var bias: MLXArray?
+    if node.inputs.count == 3 && !node.inputs[2].isEmpty {
+      guard let b = weights[node.inputs[2]], b.shape == [width] else { return nil }
+      bias = b
+    }
+    return Norm(weight: weight, bias: bias, eps: node.float("epsilon") ?? 1e-5)
+  }
+
+  private struct SingleQuery {
+    let length, heads, dim, index: Int
+    let ln1, ln2: Norm
+    let qNorm, kNorm: Norm?
+    let q, kv, proj, fc1, fc2: Dense
+    let scale: Float
+    let mask: MLXArray?
+    let approximate: Bool
+
+    func callAsFunction(_ x: MLXArray) -> MLXArray? {
+      let d = heads * dim
+      guard x.shape == [1, length, d], x.dtype == q.w.dtype else { return nil }
+      let full = ln1(x), row = index..<(index + 1)
+      let query = q(full[0..., row, 0...]).reshaped([1, heads, 1, dim])
+      let parts = kv(full).split(parts: 2, axis: -1).map {
+        $0.reshaped([1, length, heads, dim]).transposed(0, 2, 1, 3)
+      }
+      let attended = MLXFast.scaledDotProductAttention(
+        queries: qNorm?(query) ?? query, keys: kNorm?(parts[0]) ?? parts[0], values: parts[1],
+        scale: scale, mask: mask.map { .array($0) } ?? .none)
+      let residual = x[0..., row, 0...] + proj(attended.reshaped([1, 1, d]))
+      let hidden = GraphExecutor.gelu(fc1(ln2(residual)), approximate: approximate)
+      return (residual + fc2(hidden)).squeezed(axis: 1)
+    }
+  }
+
+  /// Follow the sole consumers through the attention and MLP. The first residual
+  /// alone forks, and both uses must rejoin before the scalar Gather.
+  private func matchSingleQuery(_ ln: NodeSpec, _ next: [String: NodeSpec], _ users: [String: [NodeSpec]])
+    -> ([NodeSpec], SingleQuery)? {
+    func after(_ n: NodeSpec, _ op: String) -> NodeSpec? {
+      guard let node = next[n.outputs[0]], node.op == op, node.inputs.first == n.outputs[0] else { return nil }
+      return node
+    }
+    func residual(_ n: NodeSpec, _ skip: String) -> NodeSpec? {
+      guard let add = next[n.outputs[0]], add.op == "Add", add.inputs.contains(skip) else { return nil }
+      return add
+    }
+    guard let mat = after(ln, "MatMul"), let (bias, qkv) = dense(mat, next),
+          let reshape = after(bias, "Reshape"), let (split, s) = matchQKV(reshape, next), s[0] == 1,
+          qkv.w.dim(1) % s[3] == 0, qkv.w.dim(1) / s[3] == s[4], qkv.w.dim(0) == 3 * qkv.w.dim(1),
+          let ln1 = norm(ln, width: qkv.w.dim(1), rank: 3) else { return nil }
+    let length = s[1], d = qkv.w.dim(1)
+    let qNode = after(split[3], "LayerNormalization"), kNode = after(split[4], "LayerNormalization")
+    let qNorm = qNode.flatMap { norm($0, width: s[4], rank: 4) }
+    let kNorm = kNode.flatMap { norm($0, width: s[4], rank: 4) }
+    guard qNode == nil || qNorm != nil, kNode == nil || kNorm != nil,
+          let av = next[split[5].outputs[0]], let att = attention[av.name],
+          att.queries == (qNode ?? split[3]).outputs[0], att.keys == (kNode ?? split[4]).outputs[0],
+          att.values == split[5].outputs[0],
+          let transpose = after(av, "Transpose"), transpose.ints("perm") == [0, 2, 1, 3],
+          let merge = after(transpose, "Reshape"), merge.inputs.count == 2, constInts[merge.inputs[1]] == [1, length, d],
+          let out = after(merge, "MatMul"), let (outBias, proj) = dense(out, next), proj.w.shape == [d, d],
+          let mid = residual(outBias, ln.inputs[0]), let uses = users[mid.outputs[0]], uses.count == 2,
+          let mlp = uses.first(where: { $0.op == "LayerNormalization" }), mlp.inputs.first == mid.outputs[0],
+          let ln2 = norm(mlp, width: d, rank: 3),
+          let up = after(mlp, "MatMul"), let (upBias, fc1) = dense(up, next), fc1.w.dim(1) == d,
+          let gelu = after(upBias, "Gelu"), let down = after(gelu, "MatMul"), let (downBias, fc2) = dense(down, next),
+          fc2.w.shape == [d, fc1.w.dim(0)], [proj, fc1, fc2].allSatisfy({ $0.w.dtype == qkv.w.dtype }),
+          let end = residual(downBias, mid.outputs[0]), let pick = after(end, "Gather"),
+          pick.inputs.count == 2, pick.int("axis") == 1, weights[pick.inputs[1]]?.ndim == 0,
+          let raw = constInts[pick.inputs[1]]?.first,
+          (-length..<length).contains(raw) else { return nil }
+    var nodes = [ln, mat, bias] + split + [qNode, kNode].compactMap { $0 }
+    nodes += att.nodes + [transpose, merge, out, outBias, mid, mlp, up, upBias, gelu, down, downBias, end, pick]
+    // In particular none of Q, K, the scores or probabilities can be an output or used elsewhere.
+    for node in nodes where node.name != mid.name && node.name != pick.name {
+      guard node.outputs.allSatisfy({ next[$0] != nil }) else { return nil }
+    }
+    let index = raw < 0 ? raw + length : raw
+    var mask: MLXArray?
+    if let name = att.mask {
+      guard let m = weights[name], m.dtype == .bool, (2...4).contains(m.ndim),
+            m.shape.suffix(2) == [length, length], m.shape.dropLast(2).allSatisfy({ $0 == 1 }) else { return nil }
+      let row = m.reshaped([length, length])[index..<(index + 1), 0...]
+      if !row.all().item(Bool.self) {
+        guard !att.requiresVisibleRow, row.any().item(Bool.self) else { return nil }
+        mask = row
+      }
+    }
+    let q = Dense(w: qkv.w[..<d], b: qkv.b[..<d])
+    let kv = Dense(w: qkv.w[d...], b: qkv.b[d...])
+    return (nodes, SingleQuery(length: length, heads: s[3], dim: s[4], index: index, ln1: ln1, ln2: ln2,
+                               qNorm: qNorm, kNorm: kNorm, q: q, kv: kv, proj: proj, fc1: fc1, fc2: fc2,
+                               scale: att.scale, mask: mask, approximate: gelu.string("approximate") == "tanh"))
+  }
+
+  private struct ConditionProjection {
+    let feature: Dense
+    let condition: MLXArray
+    let output: String
+  }
+
+  /// Both temporal policies consume the same Concat in Impala. Replace all
+  /// projections together so neither the expanded nor joined tensor is needed.
+  private func matchCondition(_ expand: NodeSpec, _ next: [String: NodeSpec], _ users: [String: [NodeSpec]],
+                              _ widths: [String: Int]) -> ([NodeSpec], [ConditionProjection])? {
+    guard expand.inputs.count == 2, let shape = constInts[expand.inputs[1]], shape.count == 4, shape[2] > 1,
+          let cat = next[expand.outputs[0]], cat.op == "Concat", [-1, 3].contains(cat.int("axis") ?? 0),
+          cat.inputs.count == 2, cat.inputs[1] == expand.outputs[0] else { return nil }
+    var nodes = [expand, cat]
+    if let reshape = next[cat.outputs[0]], reshape.op == "Reshape", reshape.inputs.first == cat.outputs[0] {
+      guard reshape.inputs.count == 2, constInts[reshape.inputs[1]]?.count == 3 else { return nil }
+      nodes.append(reshape)
+    }
+    let joined = nodes.last!.outputs[0]
+    guard let mats = users[joined], !mats.isEmpty else { return nil }
+    var projections: [ConditionProjection] = []
+    for mat in mats {
+      guard mat.inputs.first == joined, let (add, layer) = dense(mat, next) else { return nil }
+      // Without NAX shape propagation, try Impala's residual width and check it at emission.
+      let width = widths[cat.inputs[0]] ?? layer.w.dim(0)
+      guard width > 0, width < layer.w.dim(1) else { return nil }
+      let feature = Dense(w: contiguous(layer.w[0..., ..<width]), b: layer.b)
+      projections.append(ConditionProjection(feature: feature, condition: contiguous(layer.w[0..., width...]),
+                                             output: add.outputs[0]))
+      nodes += [mat, add]
+    }
+    return (nodes, projections)
+  }
+
+  private func emitCondition(_ nodes: [NodeSpec], _ projections: [ConditionProjection],
+                             _ env: inout [String: MLXArray]) -> Bool {
+    guard let x = env[nodes[1].inputs[0]], let c = env[nodes[0].inputs[0]], x.ndim == 4, c.ndim == 4,
+          x.dim(0) == 1, c.shape == [1, x.dim(1), 1, c.dim(3)], x.dtype == c.dtype,
+          let shape = constInts[nodes[0].inputs[1]], shape[2] == x.dim(2),
+          [0, 1, 3].allSatisfy({ shape[$0] == 1 || shape[$0] == c.dim($0) }),
+          projections.allSatisfy({ $0.feature.w.dtype == x.dtype && $0.feature.w.dim(1) == x.dim(3)
+                                    && $0.condition.dim(1) == c.dim(3) }) else { return false }
+    let flattened = nodes[2].op == "Reshape", rows = x.dim(1) * x.dim(2)
+    if flattened && constInts[nodes[2].inputs[1]] != [1, rows, x.dim(3) + c.dim(3)] { return false }
+    let condition = c.reshaped([x.dim(1), c.dim(3)])
+    for p in projections {
+      let offset = matmul(condition, p.condition.T).reshaped([1, x.dim(1), 1, p.condition.dim(0)])
+      let y = p.feature(x) + offset
+      env[p.output] = flattened ? y.reshaped([1, rows, y.dim(3)]) : y
+    }
+    return true
+  }
+
   /// `x @ W.T + b` with a constant `[N, K]` weight and `[N]` bias of the same dtype.
   private func isPlainGemm(_ n: NodeSpec) -> Bool {
     guard n.inputs.count == 3, weights[n.inputs[0]] == nil, let w = weights[n.inputs[1]], let b = weights[n.inputs[2]] else { return false }
@@ -340,6 +565,13 @@ public final class GraphExecutor {
       for (node, part) in zip(f.nodes, addMM(bias, x, weight.T).split(indices: cuts, axis: 1)) {
         env[node.outputs[0]] = part
       }
+    case .singleQuery(let block):
+      guard let x = env[first.inputs[0]], let y = block(x) else { return false }
+      env[last.outputs[0]] = y
+    case .factorCond(let projections):
+      guard emitCondition(f.nodes, projections, &env) else { return false }
+      fusedCounts[.factorCond, default: 0] += projections.count
+      return true
     }
     fusedCounts[f.kind, default: 0] += 1
     return true
@@ -348,7 +580,10 @@ public final class GraphExecutor {
   private struct Attention {
     let queries, keys, values: String
     let mask: String?
+    /// A finite Where fill is equivalent to unmasked SDPA only on a fully visible row.
+    let requiresVisibleRow: Bool
     let scale: Float
+    let nodes: [NodeSpec]
   }
 
   /// Finds `softmax(where(!mask, -inf, q @ k.T * scale)) @ v` (the mask is optional), which MLX runs as
@@ -360,18 +595,21 @@ public final class GraphExecutor {
     for n in spec.nodes where n.op == "MatMul" {
       guard let soft = producer[n.inputs[0]], soft.op == "Softmax", [-1, 3].contains(soft.int("axis") ?? -1),
             var score = producer[soft.inputs[0]] else { continue }
-      var mask: String?
+      var mask: String?, masking: [NodeSpec] = [], requiresVisibleRow = false
       if score.op == "Where" {
         guard let not = producer[score.inputs[0]], not.op == "Not", let fill = weights[score.inputs[1]], fill.size == 1,
-              fill.item(Float.self) == -.infinity, let scaled = producer[score.inputs[2]] else { continue }
+              let scaled = producer[score.inputs[2]] else { continue }
+        requiresVisibleRow = fill.item(Float.self) != -.infinity
         mask = not.inputs[0]
+        masking = [score]
         score = scaled
       }
       guard score.op == "Mul", let scale = weights[score.inputs[1]], scale.size == 1,
             let qk = producer[score.inputs[0]], qk.op == "MatMul",
             let kT = producer[qk.inputs[1]], kT.op == "Transpose", kT.ints("perm") == [0, 1, 3, 2] else { continue }
       found[n.name] = Attention(queries: qk.inputs[0], keys: kT.inputs[0], values: n.inputs[1], mask: mask,
-                                scale: scale.item(Float.self))
+                                requiresVisibleRow: requiresVisibleRow, scale: scale.item(Float.self),
+                                nodes: [kT, qk, score] + masking + [soft, n])
     }
     return found
   }
@@ -515,7 +753,7 @@ public final class GraphExecutor {
     case "Tanh": return [tanh(try input(0))]
     case "Where": return [which(try input(0), try input(1), try input(2))]
     case "MatMul":
-      if let a = attention[n.name], let q = env[a.queries], let k = env[a.keys], let v = env[a.values] {
+      if let a = attention[n.name], !a.requiresVisibleRow, let q = env[a.queries], let k = env[a.keys], let v = env[a.values] {
         let mask = a.mask.flatMap { env[$0] }.map { MLXFast.ScaledDotProductAttentionMaskMode.array($0) }
         return [MLXFast.scaledDotProductAttention(queries: q, keys: k, values: v, scale: a.scale, mask: mask ?? .none)]
       }
@@ -638,12 +876,7 @@ public final class GraphExecutor {
       return [n.op == "ReduceMax" ? x.max(axes: all, keepDims: keep) : x.mean(axes: all, keepDims: keep)]
 
     case "Gelu":
-      let x = try input(0)
-      if n.string("approximate") == "tanh" {
-        let c = Float((2 / Double.pi).squareRoot())
-        return [0.5 * x * (1 + tanh(c * (x + 0.044715 * x * x * x)))]
-      }
-      return [0.5 * x * (1 + erf(x * Float(1 / 2.0.squareRoot())))]
+      return [Self.gelu(try input(0), approximate: n.string("approximate") == "tanh")]
 
     case "Gemm":
       var a = try input(0), b = try input(1)
@@ -927,4 +1160,9 @@ public final class GraphExecutor {
     let pb = Array(repeating: 1, count: n - b.count) + b
     return zip(pa, pb).map { $0 == 1 ? $1 : ($1 == 1 ? $0 : max($0, $1)) }
   }
+}
+
+public extension Dictionary where Key == GraphExecutor.Fusion, Value == Int {
+  var singleQuery: Int { self[.singleQuery, default: 0] }
+  var factorCond: Int { self[.factorCond, default: 0] }
 }
