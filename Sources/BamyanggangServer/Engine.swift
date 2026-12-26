@@ -50,13 +50,14 @@ public actor Engine {
 
   private let model: DrivingModel
   private let allocator = ByteBufferAllocator()
-  private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
+  private var sessions: [Int: (session: Session, lastUsed: UInt64, generation: UInt64)] = [:]
+  private var nextSessionGen: UInt64 = 0
   private var status = EngineStatus()
   private var latencyRing = [Double](repeating: 0, count: Engine.latencyWindow)
   private var latencyWrite = 0
   private var latencyCount = 0
   private var nextWaiterId: UInt64 = 0
-  private var turnWaiters: [Int: [(id: UInt64, seq: Int, cont: CheckedContinuation<Void, Never>)]] = [:]
+  private var turnWaiters: [Int: [(id: UInt64, seq: Int, cont: CheckedContinuation<Bool, Never>)]] = [:]
   private let started = DispatchTime.now().uptimeNanoseconds
   /// when the comma's current unbroken stream of frames began
   private var servingSince: UInt64?
@@ -66,10 +67,7 @@ public actor Engine {
   private var readyAsked: [String?: UInt64] = [:]
   /// macOS evicts an idle Neural Engine model after 5–15 s (measured cliff between 5 s and 7 s on M5 Max).
   /// Stepping every 3.5 s stays safely below the 5 s cliff while cutting frame collision probability and idle power 3.5x vs 1 s.
-  private static let standByStep: Duration = {
-    let ms = ProcessInfo.processInfo.environment["BAMYANGGANG_STANDBY_MS"].flatMap(Int.init) ?? 3_500
-    return .milliseconds(min(30_000, max(250, ms)))
-  }()
+  private static let standByStep = Duration.milliseconds(3_500)
   private static let standByFor = Duration.seconds(120)
   private static let readyCountsNs: UInt64 = 10_000_000_000
   /// the frames since the last thermal reading, in ms: the model's step, and from their first bytes until all of them was there and until the answer was ready
@@ -355,7 +353,7 @@ public actor Engine {
   }
 
   private func runInfer(_ req: DecodedInferRequest, client: String?) async throws -> (sent: [Float], historyFrames: Int, nonFinite: Bool, micros: Int, wantsBinary: Bool) {
-    await waitForTurn(req)
+    try await waitForTurn(req)
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0
     let start = params["sequence_start"]?.bool ?? false
@@ -374,7 +372,7 @@ public actor Engine {
     let result = try session.step(frame, seq: seq, start: start, outputRanges: sentRanges)
     let endSequence = params["sequence_end"]?.bool == true
     if endSequence { sessions[sequenceId] = nil }
-    wakeTurnWaiters(for: sequenceId, lastSeq: endSequence ? nil : session.lastSeq)
+    wakeTurnWaiters(for: sequenceId, lastSeq: endSequence ? nil : session.lastSeq, superseded: endSequence)
 
     let t1 = DispatchTime.now().uptimeNanoseconds
     let micros = Int((t1 - t0) / 1000)
@@ -394,11 +392,12 @@ public actor Engine {
 
   /// Holds a frame (actor reentrancy lets the others in) until its sequence has stepped the frame
   /// before it, or its sequence's first frame has arrived. Event-driven via CheckedContinuation.
-  private func waitForTurn(_ req: DecodedInferRequest) async {
+  private func waitForTurn(_ req: DecodedInferRequest) async throws {
     let params = req.request.parameters ?? [:]
     guard params["sequence_start"]?.bool != true, let seq = req.request.id.flatMap(Int.init) else { return }
     let id = params["sequence_id"]?.int ?? 0
-    guard let last = sessions[id]?.session.lastSeq, seq > last + 1 else { return }
+    guard let entry = sessions[id], let last = entry.session.lastSeq, seq > last + 1 else { return }
+    let parkedGen = entry.generation
 
     nextWaiterId &+= 1
     let waiterId = nextWaiterId
@@ -406,21 +405,26 @@ public actor Engine {
       try? await Task.sleep(nanoseconds: Self.reorderWindowNs)
       await self?.resumeWaiter(sequenceId: id, waiterId: waiterId)
     }
-    await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+    let superseded = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
       // Re-check before parking in case state changed before continuation installation.
-      guard let currentLast = sessions[id]?.session.lastSeq, seq > currentLast + 1 else {
-        cont.resume()
+      guard let current = sessions[id], current.generation == parkedGen,
+            let currentLast = current.session.lastSeq, seq > currentLast + 1 else {
+        cont.resume(returning: sessions[id].map { $0.generation != parkedGen } ?? false)
         return
       }
       turnWaiters[id, default: []].append((waiterId, seq, cont))
     }
     timeoutTask.cancel()
+    if params["sequence_id"] != nil,
+       superseded || (sessions[id].map { $0.generation != parkedGen } ?? false) {
+      throw InferError.staleFrame(seq: seq, last: sessions[id]?.session.lastSeq ?? last)
+    }
   }
 
-  private func wakeTurnWaiters(for sequenceId: Int, lastSeq: Int?) {
+  private func wakeTurnWaiters(for sequenceId: Int, lastSeq: Int?, superseded: Bool) {
     guard let list = turnWaiters[sequenceId], !list.isEmpty else { return }
-    var remaining: [(id: UInt64, seq: Int, cont: CheckedContinuation<Void, Never>)] = []
-    var toResume: [CheckedContinuation<Void, Never>] = []
+    var remaining: [(id: UInt64, seq: Int, cont: CheckedContinuation<Bool, Never>)] = []
+    var toResume: [CheckedContinuation<Bool, Never>] = []
     for entry in list {
       if lastSeq == nil || entry.seq <= lastSeq! + 1 {
         toResume.append(entry.cont)
@@ -429,7 +433,7 @@ public actor Engine {
       }
     }
     if remaining.isEmpty { turnWaiters.removeValue(forKey: sequenceId) } else { turnWaiters[sequenceId] = remaining }
-    for cont in toResume { cont.resume() }
+    for cont in toResume { cont.resume(returning: superseded) }
   }
 
   private func resumeWaiter(sequenceId: Int, waiterId: UInt64) {
@@ -437,7 +441,7 @@ public actor Engine {
           let idx = list.firstIndex(where: { $0.id == waiterId }) else { return }
     let entry = list.remove(at: idx)
     if list.isEmpty { turnWaiters.removeValue(forKey: sequenceId) } else { turnWaiters[sequenceId] = list }
-    entry.cont.resume()
+    entry.cont.resume(returning: false)
   }
 
   private func session(for id: Int, start: Bool) -> Session {
@@ -446,13 +450,17 @@ public actor Engine {
       sessions[id]?.lastUsed = now
       return existing.session
     }
-    if sessions[id] == nil, sessions.count >= Self.maxSessions,
-       let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+    if sessions[id] != nil {
+      // A restarted sequence supersedes any out-of-order frames queued for the previous drive.
+      wakeTurnWaiters(for: id, lastSeq: nil, superseded: true)
+    } else if sessions.count >= Self.maxSessions,
+              let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
       sessions[oldest.key] = nil
-      wakeTurnWaiters(for: oldest.key, lastSeq: nil)
+      wakeTurnWaiters(for: oldest.key, lastSeq: nil, superseded: false)
     }
+    nextSessionGen &+= 1
     let session = Session(model: model)
-    sessions[id] = (session, now)
+    sessions[id] = (session, now, nextSessionGen)
     return session
   }
 }

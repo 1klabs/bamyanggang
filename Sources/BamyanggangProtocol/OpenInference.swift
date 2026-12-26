@@ -298,14 +298,19 @@ public struct DecodedInferRequest: Sendable {
         } else if let n = v as? NSNumber {
           if CFGetTypeID(n) == CFBooleanGetTypeID() {
             out[k] = .bool(n.boolValue)
+          } else if !CFNumberIsFloatType(n) {
+            if n.doubleValue >= 0 && n.int64Value < 0 {
+              out[k] = .double(n.doubleValue)
+            } else {
+              out[k] = .int(n.intValue)
+            }
           } else {
             let d = n.doubleValue
-            let i = n.intValue
-            if Double(i) == d, n.stringValue.firstIndex(of: ".") == nil, n.stringValue.firstIndex(of: "e") == nil, n.stringValue.firstIndex(of: "E") == nil {
-              out[k] = .int(i)
-            } else {
-              out[k] = .double(d)
+            if Int(exactly: d) != nil {
+              // Float-formatted integer (e.g. 1e16, 1.0, -2^63.0): defer to JSONDecoder for exact parity.
+              return nil
             }
+            out[k] = .double(d)
           }
         } else {
           return nil
@@ -340,7 +345,9 @@ public struct DecodedInferRequest: Sendable {
       var shape: [Int] = []
       shape.reserveCapacity(rawShape.count)
       for s in rawShape {
-        if CFGetTypeID(s) == CFBooleanGetTypeID() { return try Self.threadDecoder().decode(InferRequest.self, from: data) }
+        if CFGetTypeID(s) == CFBooleanGetTypeID() || CFNumberIsFloatType(s) || (s.doubleValue >= 0 && s.int64Value < 0) {
+          return try Self.threadDecoder().decode(InferRequest.self, from: data)
+        }
         shape.append(s.intValue)
       }
       let p: Parameters?

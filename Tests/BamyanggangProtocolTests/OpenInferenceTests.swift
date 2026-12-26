@@ -225,3 +225,26 @@ private func requestBody(_ bytes: Data) -> Data {
     }
   }
 }
+
+@Test func fastHeaderMatchesJSONDecoderOnNumericEdgeCases() throws {
+  // Distinct large/scientific integer sequence_ids must stay exact .int (never collapse to .double -> session 0).
+  let cases: [(String, Int)] = [
+    ("1e16", 10_000_000_000_000_000),
+    ("2e16", 20_000_000_000_000_000),
+    ("9007199254740993", 9_007_199_254_740_993),
+    ("9007199254740995", 9_007_199_254_740_995),
+  ]
+  for (literal, expected) in cases {
+    let json = #"{"parameters":{"sequence_id":\#(literal)},"inputs":[]}"#
+    let decoded = try DecodedInferRequest.decode(body: Data(json.utf8), headerLength: nil)
+    #expect(decoded.request.parameters?["sequence_id"] == .int(expected))
+    #expect(decoded.request.parameters?["sequence_id"]?.int == expected)
+  }
+  // Malformed fractional or overflowing tensor shapes must be rejected, matching JSONDecoder.
+  for badShape in ["[1, 4.9]", "[1, 9223372036854775808]", "[1, 1e30]"] {
+    let json = #"{"inputs":[{"name":"x","datatype":"UINT8","shape":\#(badShape),"parameters":{"binary_data_size":4}}]}"#
+    #expect(throws: DecodingError.self) {
+      _ = try DecodedInferRequest.decode(body: Data(json.utf8), headerLength: json.utf8.count)
+    }
+  }
+}

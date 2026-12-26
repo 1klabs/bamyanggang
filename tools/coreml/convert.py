@@ -117,7 +117,10 @@ if not WIDE:
                                     ln_n, mul_n, add_n = u3[0], u4[0], u5[0]
                                     g_mul = mul_n['inputs'][1] if mul_n['inputs'][0] == ln_n['outputs'][0] else mul_n['inputs'][0]
                                     b_add = add_n['inputs'][1] if add_n['inputs'][0] == mul_n['outputs'][0] else add_n['inputs'][0]
-                                    if ln_n['inputs'][1] in W and g_mul in W and b_add in W:
+                                    ln_beta_ok = len(ln_n['inputs']) <= 2 or not ln_n['inputs'][2] or ln_n['inputs'][2] in W
+                                    if (u2[0]['inputs'][1] in W and ln_n['inputs'][1] in W and ln_beta_ok
+                                            and g_mul in W and b_add in W
+                                            and ln_n['attrs'].get('axis', -1) in (-1, len(np.atleast_1d(W[u2[0]['inputs'][1]])) - 1)):
                                         enc_norm_info = {'cast_in': nd, 'trans': u1[0], 'reshape': u2[0],
                                                          'ln': ln_n, 'mul': mul_n, 'add': add_n, 'cast_out': u6[0],
                                                          'g_mul': g_mul, 'b_add': b_add}
@@ -195,9 +198,13 @@ if not WIDE:
         if not att: continue
         att['fused'] = SDPA and abs(att['scale'] * pat['shape'][4] ** .5 - 1) < 1e-6      # the built-in operation always scales by 1 / sqrt(D)
         block = SINGLE_QUERY and last_block(by_name[nm], pat, att)
-        if block: single_query[block['ln1']['name']] = block
-        elif att['fused']: pat['att'] = att; rewritten.update(nd['name'] for nd in att['inner'])
-        sdpa_count += att['fused']
+        if block:
+            single_query[block['ln1']['name']] = block
+            row = att['blocked']
+            sdpa_count += att['fused'] and (row is None or not row[:, :, block['token']].any())
+        elif att['fused']:
+            pat['att'] = att; rewritten.update(nd['name'] for nd in att['inner'])
+            sdpa_count += att['blocked'] is None
 
     # 3c. `[features, Expand(Unsqueeze(condition))] -> Concat -> MatMul -> Add`: project each part by its own weights. The condition's
     #     projection is the same for all tokens of a frame, so once per frame is enough.
@@ -210,8 +217,8 @@ if not WIDE:
             if times is None or times.size != 4 or [int(t) for t in times[[0, 1, 3]]] != [1, 1, 1]: continue
             found = []
             for mat in users(cat['outputs'][0]):
-                add = mat['op'] == 'MatMul' and mat['inputs'][0] == cat['outputs'][0] and mat['inputs'][1] in W and only(mat['outputs'][0], 'Add')
-                if add and other(add, mat['outputs'][0]) in W: found.append((mat, add))
+                add = mat['op'] == 'MatMul' and mat['inputs'][0] == cat['outputs'][0] and mat['inputs'][1] in W and W[mat['inputs'][1]].ndim == 2 and only(mat['outputs'][0], 'Add')
+                if add and other(add, mat['outputs'][0]) in W and W[other(add, mat['outputs'][0])].ndim == 1: found.append((mat, add))
             if not found or len(found) != len(users(cat['outputs'][0])): continue      # the joined tensor is needed anyway
             for mat, add in found:
                 factored_cond[add['name']] = {'feat': feat, 'cond': lift['inputs'][0], 'weight': W[mat['inputs'][1]].T, 'bias': W[other(add, mat['outputs'][0])]}
@@ -244,7 +251,11 @@ if not WIDE:
                         stage_items = []
                         ok = True
                         for gm in gemms:
-                            if gm['inputs'][1] not in W: ok = False; break
+                            ga = gm['attrs']
+                            if (gm['inputs'][1] not in W
+                                    or (ga.get('transA', 0), ga.get('transB', 0), ga.get('alpha', 1), ga.get('beta', 1)) != (0, 1, 1, 1)
+                                    or (len(gm['inputs']) > 2 and gm['inputs'][2] and gm['inputs'][2] not in W)):
+                                ok = False; break
                             gm_us = users(gm['outputs'][0])
                             if len(gm_us) == 1 and gm_us[0]['op'] == 'Mul' and gm_us[0]['outputs'][0] in cat_inputs_set and len(users(gm_us[0]['outputs'][0])) == 1:
                                 s_nm = gm_us[0]['inputs'][1] if gm_us[0]['inputs'][0] == gm['outputs'][0] else gm_us[0]['inputs'][0]
@@ -330,13 +341,15 @@ def policy(images, history, condition):
         op, a, I = node['op'], node['attrs'], node['inputs']
 
         if enc_norm_info and node['name'] == enc_norm_info['cast_in']['name']:
-            x = val(I[0])
+            x = mb.cast(x=val(I[0]), dtype='fp16') if kind(I[0]) == np.float32 else val(I[0])
             xt = mb.transpose(x=x, perm=enc_norm_info['trans']['attrs']['perm'])
             sh = [int(v) for v in np.atleast_1d(W[enc_norm_info['reshape']['inputs'][1]])]
             xr = mb.reshape(x=xt, shape=sh)
             ln_n = enc_norm_info['ln']
-            gamma = (W[ln_n['inputs'][1]].astype(np.float64) * W[enc_norm_info['g_mul']].astype(np.float64)).astype(np.float16)
-            beta = W[enc_norm_info['b_add']].astype(np.float16)
+            g_mul_w = W[enc_norm_info['g_mul']].astype(np.float64)
+            ln_beta = W[ln_n['inputs'][2]].astype(np.float64) if len(ln_n['inputs']) > 2 and ln_n['inputs'][2] else 0.0
+            gamma = (W[ln_n['inputs'][1]].astype(np.float64) * g_mul_w).reshape(-1).astype(np.float16)
+            beta = (ln_beta * g_mul_w + W[enc_norm_info['b_add']].astype(np.float64)).reshape(-1).astype(np.float16)
             env[enc_norm_info['cast_out']['outputs'][0]] = mb.layer_norm(x=xr, axes=[-1], gamma=gamma, beta=beta, epsilon=np.float16(ln_n['attrs']['epsilon']))
             continue
 
@@ -356,7 +369,8 @@ def policy(images, history, condition):
         if node['name'] in single_query:      # its result is what the head's Gather gives
             b = single_query[node['name']]; single_token[b['pick']] = one_token(val(I[0]), b); continue
 
-        if name in single_token: env[name] = mb.cast(x=single_token[name], dtype='fp32'); continue      # the token a head reads
+        if name in single_token:
+            env[name] = mb.cast(x=single_token[name], dtype='fp32') if single_token[name].shape == (1, 512) else single_token[name]; continue      # the token a head reads
 
         if node['name'] in factored_cond:
             f = factored_cond[node['name']]; feat, cond = (mb.cast(x=val(i), dtype='fp16') if kind(i) == np.float32 else val(i) for i in (f['feat'], f['cond'])); w = f['weight'].astype(np.float16); at = feat.shape[-1]
@@ -374,11 +388,12 @@ def policy(images, history, condition):
             stage_out_vars = {}
             for _, ln, stage_items in head_stages:
                 ln_var = env[ln['outputs'][0]]
+                if ln_var.dtype != types.fp32: ln_var = mb.cast(x=ln_var, dtype='fp32')
                 ordered_items = sorted(stage_items, key=lambda it: in_order[it[2]])
                 ws, bs, widths = [], [], []
                 for gm, ml, out_nm in ordered_items:
                     w = W[gm['inputs'][1]].astype(np.float64)
-                    b = W[gm['inputs'][2]].astype(np.float64) if len(gm['inputs']) > 2 and gm['inputs'][2] else np.zeros(len(w), np.float64)
+                    b = np.broadcast_to(W[gm['inputs'][2]].astype(np.float64), (len(w),)).copy() if len(gm['inputs']) > 2 and gm['inputs'][2] else np.zeros(len(w), np.float64)
                     if ml is not None:
                         s_nm = ml['inputs'][1] if ml['inputs'][0] == gm['outputs'][0] else ml['inputs'][0]
                         s = W[s_nm].astype(np.float64).reshape(-1)

@@ -443,3 +443,52 @@ func factoredPolicyCondition(half: Bool, flatten: Bool) throws {
     try checkPolicy(nodes + [finish], untiled, weights, .all, expected: [:])
   }
 }
+
+@Test func splitBiasResidualKernelMatchesFloat32Reference() {
+  let parts = MLXRandom.normal([4, 64, 512], scale: 0.1, key: MLXRandom.key(11)).asType(.float16)
+  let bias = MLXRandom.normal([512], scale: 0.1, key: MLXRandom.key(12)).asType(.float16)
+  let residual = MLXRandom.normal([1, 64, 512], scale: 0.2, key: MLXRandom.key(13)).asType(.float16)
+  let y = GraphExecutor.splitBiasResidual(parts, bias: bias, residual: residual)
+  let ref = (residual.asType(.float32) + parts.asType(.float32).sum(axis: 0).reshaped([1, 64, 512]) + bias.asType(.float32)).asType(.float16)
+  #expect(maxError(y, ref) < 1e-3)
+}
+
+@Test func dualSplitKMatMulsIntoSameAddDoNotCollide() throws {
+  let x1 = MLXRandom.normal([1, 64, 512], scale: 0.1, key: MLXRandom.key(21)).asType(.float16)
+  let x2 = MLXRandom.normal([1, 64, 512], scale: 0.1, key: MLXRandom.key(22)).asType(.float16)
+  let w1 = MLXRandom.normal([512, 512], scale: 0.05, key: MLXRandom.key(23)).asType(.float16)
+  let b1 = MLXRandom.normal([512], scale: 0.1, key: MLXRandom.key(24)).asType(.float16)
+  let w2 = MLXRandom.normal([512, 512], scale: 0.05, key: MLXRandom.key(25)).asType(.float16)
+  let b2 = MLXRandom.normal([512], scale: 0.1, key: MLXRandom.key(26)).asType(.float16)
+  let nodes = [
+    policyNode("MatMul", "m1", ["x1", "w1"]),
+    policyNode("Add", "a1", ["m1", "b1"]),
+    policyNode("MatMul", "m2", ["x2", "w2"]),
+    policyNode("Add", "a2", ["m2", "b2"]),
+    policyNode("Add", "y", ["a1", "a2"]),
+  ]
+  let actual = try runFused(nodes.joined(separator: ","), inputs: ["x1": x1, "x2": x2],
+                            weights: ["w1": w1, "b1": b1, "w2": w2, "b2": b2], fusions: .all)
+  let ref = try runFused(nodes.joined(separator: ","), inputs: ["x1": x1, "x2": x2],
+                         weights: ["w1": w1, "b1": b1, "w2": w2, "b2": b2], fusions: [])
+  #expect(actual.fused[.splitResidual, default: 0] <= 1)
+  #expect(maxError(actual.y, ref.y) < 5e-3)
+}
+
+@Test func narrowSplitKSkipsDeviceAddressSpaceKernel() throws {
+  let x = MLXRandom.normal([1, 64, 512], scale: 0.1, key: MLXRandom.key(31)).asType(.float16)
+  let r = MLXRandom.normal([1, 64, 4], scale: 0.1, key: MLXRandom.key(32)).asType(.float16)
+  let w = MLXRandom.normal([512, 4], scale: 0.05, key: MLXRandom.key(33)).asType(.float16)
+  let b = MLXRandom.normal([4], scale: 0.1, key: MLXRandom.key(34)).asType(.float16)
+  let nodes = [
+    policyNode("MatMul", "m", ["x", "w"]),
+    policyNode("Add", "a", ["m", "b"]),
+    policyNode("Add", "y", ["a", "r"]),
+  ]
+  let actual = try runFused(nodes.joined(separator: ","), inputs: ["x": x, "r": r],
+                            weights: ["w": w, "b": b], fusions: .all)
+  let ref = try runFused(nodes.joined(separator: ","), inputs: ["x": x, "r": r],
+                         weights: ["w": w, "b": b], fusions: [])
+  #expect(actual.fused[.splitResidual, default: 0] == 0)
+  #expect(maxError(actual.y, ref.y) < 5e-3)
+}

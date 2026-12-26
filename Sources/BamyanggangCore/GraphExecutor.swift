@@ -58,11 +58,6 @@ public final class GraphExecutor {
   /// How many groups of each kind the last `run` emitted fused, rather than node by node.
   public private(set) var fusedCounts: [Fusion: Int] = [:]
 
-  /// Keep callers with an existing Set<Fusion> working alongside the option flags.
-  public convenience init<S: Sequence & SetAlgebra>(directory: URL, fusions: S) throws where S.Element == Fusion {
-    try self.init(directory: directory, fusions: Fusions(fusions.map(Fusions.init)))
-  }
-
   public init(directory: URL, fusions: Fusions = .all) throws {
     spec = try GraphSpec.load(from: directory)
     weights = try loadArrays(url: directory.appending(path: "weights.safetensors"))
@@ -154,11 +149,11 @@ public final class GraphExecutor {
     let others = Set(spec.nodes.flatMap { $0.op == "MatMul" ? Array($0.inputs.prefix(1)) : $0.inputs })
       .union(spec.outputs.map(\.name))
 
-    // Infer static M for each MatMul node via lazy shape propagation (zero GPU eval).
+    // Infer static feature widths and MatMul M via lazy shape propagation (zero GPU eval).
     var matMulM: [String: Int] = [:]
     var featureWidths: [String: Int] = [:]
     for input in spec.inputs { featureWidths[input.name] = input.shape.last }
-    if Self.hasNAX {
+    do {
       var shapeEnv = weights
       for inp in spec.inputs {
         shapeEnv[inp.name] = MLXArray.zeros(inp.shape, dtype: DrivingModel.dtype(inp.dtype))
@@ -167,7 +162,8 @@ public final class GraphExecutor {
         if node.op == "Concat", let feature = node.inputs.first {
           featureWidths[feature] = shapeEnv[feature]?.shape.last
         }
-        if node.op == "MatMul", let a = shapeEnv[node.inputs[0]], let w = weights[node.inputs[1]], w.ndim == 2, a.ndim >= 2 {
+        if Self.hasNAX, node.op == "MatMul", let a = shapeEnv[node.inputs[0]], let w = weights[node.inputs[1]],
+           w.ndim == 2, a.ndim >= 2, w.dtype == .float16 || w.dtype == .bfloat16 {
           let k = w.dim(0)
           if k > 0 && a.dim(-1) == k { matMulM[node.name] = a.size / k }
         }
@@ -183,7 +179,7 @@ public final class GraphExecutor {
       let name = node.inputs[1]
       guard let w = weights[name], w.ndim == 2, !others.contains(name) else { continue }
       let splits: Int
-      if Self.hasNAX, let m = matMulM[node.name] {
+      if Self.hasNAX, w.dtype == .float16 || w.dtype == .bfloat16, let m = matMulM[node.name] {
         splits = Self.naxSplitCount(m, w.dim(1), w.dim(0))
       } else {
         splits = 1
@@ -243,23 +239,26 @@ public final class GraphExecutor {
   private func findFusions(_ enabled: Fusions, next: [String: NodeSpec], users: [String: [NodeSpec]],
                            featureWidths: [String: Int]) {
     var prepared: [MLXArray] = []
-    func add(_ op: FusedNodes.Op, _ nodes: [NodeSpec], anchor: NodeSpec) {
+    @discardableResult
+    func add(_ op: FusedNodes.Op, _ nodes: [NodeSpec], anchor: NodeSpec) -> Bool {
+      guard !nodes.contains(where: { fused[$0.name] != nil || fusedAway.contains($0.name) }) else { return false }
       fused[anchor.name] = FusedNodes(op: op, nodes: nodes)
       fusedAway.formUnion(nodes.map(\.name).filter { $0 != anchor.name })
+      return true
     }
 
     // Reserve whole blocks before matching smaller groups such as the QKV split.
     if int8.isEmpty && !enabled.isDisjoint(with: [.singleQuery, .factorCond]) {
       for node in spec.nodes where !folded.contains(node.name) && !fusedAway.contains(node.name) {
         if enabled.contains(.singleQuery), node.op == "LayerNormalization",
-           let (nodes, block) = matchSingleQuery(node, next, users) {
+           let (nodes, block) = matchSingleQuery(node, next, users),
+           add(.singleQuery(block), nodes, anchor: node) {
           prepared += [block.q.w, block.q.b, block.kv.w, block.kv.b, block.proj.w, block.fc1.w, block.fc2.w]
-          add(.singleQuery(block), nodes, anchor: node)
         } else if enabled.contains(.factorCond), node.op == "Expand",
-                  let (nodes, projections) = matchCondition(node, next, users, featureWidths) {
-          prepared += projections.flatMap { [$0.feature.w, $0.condition] }
+                  let (nodes, projections) = matchCondition(node, next, users, featureWidths),
+                  add(.factorCond(projections), nodes, anchor: nodes[1]) {
           // The feature branch need only be available at the Concat.
-          add(.factorCond(projections), nodes, anchor: nodes[1])
+          prepared += projections.flatMap { [$0.feature.w, $0.condition] }
         }
       }
     }
@@ -267,9 +266,9 @@ public final class GraphExecutor {
     for node in spec.nodes where !folded.contains(node.name) && !fusedAway.contains(node.name) && fused[node.name] == nil {
       switch node.op {
       case "Conv" where enabled.contains(.depthwiseNorm):
-        guard let (nodes, weight, eps) = matchDepthwiseNorm(node, next) else { continue }
+        guard let (nodes, weight, eps) = matchDepthwiseNorm(node, next),
+              add(.depthwiseNorm(weight: weight, eps: eps), nodes, anchor: node) else { continue }
         prepared.append(weight)
-        add(.depthwiseNorm(weight: weight, eps: eps), nodes, anchor: node)
       case "MatMul" where enabled.contains(.splitResidual):
         guard let (nodes, op) = matchSplitResidual(node, next) else { continue }
         // the residual may be computed after the MatMul, so all of it waits for the last node
@@ -288,9 +287,10 @@ public final class GraphExecutor {
       let w = group.map { weights[$0.inputs[1]]! }, b = group.map { weights[$0.inputs[2]]! }
       guard w.allSatisfy({ $0.dtype == w[0].dtype && $0.dim(1) == w[0].dim(1) }) else { continue }
       let weight = concatenated(w, axis: 0), bias = concatenated(b, axis: 0)
-      prepared += [weight, bias]
       let cuts = b.dropLast().reduce(into: [Int]()) { $0.append(($0.last ?? 0) + $1.dim(0)) }
-      add(.gemms(weight: weight, bias: bias, cuts: cuts), group, anchor: group[0])
+      if add(.gemms(weight: weight, bias: bias, cuts: cuts), group, anchor: group[0]) {
+        prepared += [weight, bias]
+      }
     }
     if !prepared.isEmpty { eval(prepared) }
   }
@@ -314,11 +314,13 @@ public final class GraphExecutor {
     guard let packed = weights[matMul.inputs[1]], splitPacked[matMul.inputs[1]] != nil, packed.dtype == .float16,
           let biased = biasedMatMuls[matMul.name], let addBias = next[matMul.outputs[0]] else { return nil }
     let n = packed.dim(2)
-    guard n % 4 == 0, let afterBias = next[biased.addOut] else { return nil }
+    // MLX binds kernel inputs with < 8 elements into `constant` address space rather than `device`.
+    guard n >= 8, n % 4 == 0, let afterBias = next[biased.addOut] else { return nil }
     // ConvNeXt block: MatMul -> Add(bias) -> Transpose(0,3,1,2) -> Mul(gamma) -> Add(residual)
     if afterBias.op == "Transpose", afterBias.ints("perm") == [0, 3, 1, 2],
        let scale = next[afterBias.outputs[0]], scale.op == "Mul",
-       let add = next[scale.outputs[0]], add.op == "Add" {
+       let add = next[scale.outputs[0]], add.op == "Add",
+       fused[add.name] == nil, !fusedAway.contains(add.name) {
       let gammaName = scale.inputs[scale.inputs[0] == afterBias.outputs[0] ? 1 : 0]
       let residual = add.inputs[add.inputs[0] == scale.outputs[0] ? 1 : 0]
       guard let gamma = weights[gammaName], gamma.dtype == .float16, [[1, n, 1, 1], [n, 1, 1]].contains(gamma.shape)
@@ -329,7 +331,7 @@ public final class GraphExecutor {
       return ([matMul, addBias, afterBias, scale, add], .splitResidual(bias: biased.bias, gamma: wide, residual: residual))
     }
     // Policy Transformer block: MatMul -> Add(bias) -> Add(residual)
-    if afterBias.op == "Add" {
+    if afterBias.op == "Add", fused[afterBias.name] == nil, !fusedAway.contains(afterBias.name) {
       let residual = afterBias.inputs[afterBias.inputs[0] == biased.addOut ? 1 : 0]
       guard weights[residual] == nil else { return nil }
       return ([matMul, addBias, afterBias], .splitResidual(bias: biased.bias, gamma: nil, residual: residual))
@@ -981,7 +983,7 @@ public final class GraphExecutor {
       [x, weight, bias, normWeight, normBias, MLXArray(eps)],
       template: [("H", h), ("W", w), ("C", c), ("LANES", lanes)],
       grid: (256, h * w, 1), threadGroup: (256, 1, 1),
-      outputShapes: [[1, h, w, c]], outputDTypes: [.float16])[0]
+      outputShapes: [[1, h, w, c]], outputDTypes: [.float16], stream: .gpu)[0]
   }
 
   static let depthwiseNormHeader = """
@@ -1062,12 +1064,12 @@ public final class GraphExecutor {
   /// `residual` holds `M * C` values, and `gamma` is fp32: it may be too small for fp16 to hold precisely.
   static func splitResidual(_ parts: MLXArray, bias: MLXArray, gamma: MLXArray, residual: MLXArray) -> MLXArray {
     let s = parts.dim(0), m = parts.dim(1), c = parts.dim(2)
-    precondition(c % 4 == 0 && gamma.dtype == .float32)
+    precondition(c >= 8 && c % 4 == 0 && gamma.dtype == .float32)
     return splitResidualKernel(
       [parts, bias, gamma, residual],
       template: [("S", s), ("M", m), ("C", c)],
       grid: (c / 4, m, 1), threadGroup: (min(c / 4, 256), 1, 1),
-      outputShapes: [residual.shape], outputDTypes: [.float16])[0]
+      outputShapes: [residual.shape], outputDTypes: [.float16], stream: .gpu)[0]
   }
 
   static let splitResidualSource = """
@@ -1086,12 +1088,12 @@ public final class GraphExecutor {
   /// `residual + parts.sum(axis: 0) + bias`, fp16 in and out with fp32 accumulation (for 3D policy split-K blocks).
   static func splitBiasResidual(_ parts: MLXArray, bias: MLXArray, residual: MLXArray) -> MLXArray {
     let s = parts.dim(0), m = parts.dim(1), c = parts.dim(2)
-    precondition(c % 4 == 0)
+    precondition(c >= 8 && c % 4 == 0)
     return splitBiasResidualKernel(
       [parts, bias, residual],
       template: [("S", s), ("M", m), ("C", c)],
       grid: (c / 4, m, 1), threadGroup: (min(c / 4, 256), 1, 1),
-      outputShapes: [residual.shape], outputDTypes: [.float16])[0]
+      outputShapes: [residual.shape], outputDTypes: [.float16], stream: .gpu)[0]
   }
 
   static let splitBiasResidualSource = """
@@ -1121,7 +1123,8 @@ public final class GraphExecutor {
   /// `a @ b` (+ optional `bias`) for a 2D weight `b`. Routes small-M×N large-K matmuls past MLX's non-NAX
   /// SIMD split-K fallback onto batched NAX GEMM, and uses `addMM` epilogue fusion when not split.
   static func matmulNAX(_ a: MLXArray, _ b: MLXArray, bias: MLXArray? = nil) -> MLXArray {
-    guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0) else {
+    guard hasNAX, b.ndim == 2, a.ndim >= 2, a.dim(-1) == b.dim(0),
+          b.dtype == .float16 || b.dtype == .bfloat16 else {
       if let bias { return addMM2D(bias, a, b) }
       return matmul(a, b)
     }
@@ -1200,9 +1203,4 @@ public final class GraphExecutor {
     let pb = Array(repeating: 1, count: n - b.count) + b
     return zip(pa, pb).map { $0 == 1 ? $1 : ($1 == 1 ? $0 : max($0, $1)) }
   }
-}
-
-public extension Dictionary where Key == GraphExecutor.Fusion, Value == Int {
-  var singleQuery: Int { self[.singleQuery, default: 0] }
-  var factorCond: Int { self[.factorCond, default: 0] }
 }
