@@ -287,6 +287,24 @@ func fusedDepthwiseNorm(shape: [Int]) throws {
   #expect(separate.fused.isEmpty && maxError(separate.y, ref) < 5e-3)
 }
 
+@Test func fusedPolicySplitBiasResidual() throws {
+  // 3D policy block shape [1, 288, 1024] x [1024, 512] + bias + residual -> hits 4-way split on NAX.
+  let a = (MLXRandom.normal([1, 288, 1024]) * 0.05).asType(.float16)
+  let r = (MLXRandom.normal([1, 288, 512]) * 0.1).asType(.float16)
+  let w = (MLXRandom.normal([1024, 512]) * 0.05).asType(.float16)
+  let b = (MLXRandom.normal([512]) * 0.1).asType(.float16)
+  let nodes = #"""
+    {"op":"MatMul","domain":"","name":"m","inputs":["a","w"],"outputs":["p"],"attrs":{}},
+    {"op":"Add","domain":"","name":"ab","inputs":["p","b"],"outputs":["pb"],"attrs":{}},
+    {"op":"Add","domain":"","name":"ar","inputs":["r","pb"],"outputs":["y"],"attrs":{}}
+    """#
+  let ref = r.asType(.float32) + matmul(a.asType(.float32), w.asType(.float32)) + b.asType(.float32)
+  let fused = try runFused(nodes, inputs: ["a": a, "r": r], weights: ["w": w, "b": b])
+  let expectedCount = GraphExecutor.hasNAX && GraphExecutor.naxSplitCount(288, 512, 1024) > 1 ? 1 : 0
+  #expect((fused.fused[.splitResidual] ?? 0) == expectedCount)
+  #expect(fused.y.shape == ref.shape && maxError(fused.y, ref) < 5e-3)
+}
+
 // MARK: - policy graph cuts
 
 /// JSON for a node whose first output is also its name.

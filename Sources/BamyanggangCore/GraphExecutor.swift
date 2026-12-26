@@ -216,8 +216,8 @@ public final class GraphExecutor {
     enum Op {
       /// 7x7 depthwise Conv -> Transpose to NHWC -> LayerNormalization. `weight` is `[49, C]`.
       case depthwiseNorm(weight: MLXArray, eps: Float)
-      /// split-K MatMul -> Add(bias) -> Transpose to NCHW -> Mul(gamma) -> Add(residual). `gamma` is `[C]`, fp32.
-      case splitResidual(bias: String, gamma: MLXArray, residual: String)
+      /// split-K MatMul -> Add(bias) [-> Transpose to NCHW -> Mul(gamma)] -> Add(residual). `gamma` is `[C]` fp32 for ConvNeXt, nil for 3D policy blocks.
+      case splitResidual(bias: String, gamma: MLXArray?, residual: String)
       /// Reshape `[B, S, 3, H, D]` -> Transpose -> Split -> 3 Squeezes. `shape` is the Reshape's.
       case qkv(shape: [Int], outputs: [String])
       /// Gemms on the same input, weights and biases concatenated along the output; `cuts` separate them.
@@ -312,19 +312,29 @@ public final class GraphExecutor {
 
   private func matchSplitResidual(_ matMul: NodeSpec, _ next: [String: NodeSpec]) -> ([NodeSpec], FusedNodes.Op)? {
     guard let packed = weights[matMul.inputs[1]], splitPacked[matMul.inputs[1]] != nil, packed.dtype == .float16,
-          let biased = biasedMatMuls[matMul.name], let addBias = next[matMul.outputs[0]],
-          let toNCHW = next[biased.addOut], toNCHW.op == "Transpose", toNCHW.ints("perm") == [0, 3, 1, 2],
-          let scale = next[toNCHW.outputs[0]], scale.op == "Mul",
-          let add = next[scale.outputs[0]], add.op == "Add" else { return nil }
+          let biased = biasedMatMuls[matMul.name], let addBias = next[matMul.outputs[0]] else { return nil }
     let n = packed.dim(2)
-    let gammaName = scale.inputs[scale.inputs[0] == toNCHW.outputs[0] ? 1 : 0]
-    let residual = add.inputs[add.inputs[0] == scale.outputs[0] ? 1 : 0]
-    guard n % 4 == 0, let gamma = weights[gammaName], gamma.dtype == .float16, [[1, n, 1, 1], [n, 1, 1]].contains(gamma.shape)
-    else { return nil }
-    // Some gammas are subnormal in fp16. Widened on the CPU, which keeps them exactly; the kernel only sees fp32.
-    let wide = gamma.asType(.float32, stream: .cpu).reshaped([n])
-    eval(wide)
-    return ([matMul, addBias, toNCHW, scale, add], .splitResidual(bias: biased.bias, gamma: wide, residual: residual))
+    guard n % 4 == 0, let afterBias = next[biased.addOut] else { return nil }
+    // ConvNeXt block: MatMul -> Add(bias) -> Transpose(0,3,1,2) -> Mul(gamma) -> Add(residual)
+    if afterBias.op == "Transpose", afterBias.ints("perm") == [0, 3, 1, 2],
+       let scale = next[afterBias.outputs[0]], scale.op == "Mul",
+       let add = next[scale.outputs[0]], add.op == "Add" {
+      let gammaName = scale.inputs[scale.inputs[0] == afterBias.outputs[0] ? 1 : 0]
+      let residual = add.inputs[add.inputs[0] == scale.outputs[0] ? 1 : 0]
+      guard let gamma = weights[gammaName], gamma.dtype == .float16, [[1, n, 1, 1], [n, 1, 1]].contains(gamma.shape)
+      else { return nil }
+      // Some gammas are subnormal in fp16. Widened on the CPU, which keeps them exactly; the kernel only sees fp32.
+      let wide = gamma.asType(.float32, stream: .cpu).reshaped([n])
+      eval(wide)
+      return ([matMul, addBias, afterBias, scale, add], .splitResidual(bias: biased.bias, gamma: wide, residual: residual))
+    }
+    // Policy Transformer block: MatMul -> Add(bias) -> Add(residual)
+    if afterBias.op == "Add" {
+      let residual = afterBias.inputs[afterBias.inputs[0] == biased.addOut ? 1 : 0]
+      guard weights[residual] == nil else { return nil }
+      return ([matMul, addBias, afterBias], .splitResidual(bias: biased.bias, gamma: nil, residual: residual))
+    }
+    return nil
   }
 
   private func matchQKV(_ reshape: NodeSpec, _ next: [String: NodeSpec]) -> ([NodeSpec], [Int])? {
@@ -547,12 +557,19 @@ public final class GraphExecutor {
 
     case .splitResidual(let biasName, let gamma, let residualName):
       guard Self.canRunMetalKernels, let splits = splitPacked[first.inputs[1]], let packed = env[first.inputs[1]],
-            let a = env[first.inputs[0]], let bias = env[biasName], let residual = nhwc[residualName],
-            a.ndim == 4, a.dim(0) == 1, a.dtype == .float16, residual.dtype == .float16,
-            residual.shape == Array(a.shape.dropLast()) + [packed.dim(2)] else { return false }
-      let y = Self.splitResidual(Self.splitParts(a, packed, splits: splits), bias: bias, gamma: gamma, residual: residual)
-      nhwc[last.outputs[0]] = y
-      env[last.outputs[0]] = y.transposed(0, 3, 1, 2)
+            let a = env[first.inputs[0]], let bias = env[biasName], a.dtype == .float16 else { return false }
+      if let gamma {
+        guard let residual = nhwc[residualName], a.ndim == 4, a.dim(0) == 1, residual.dtype == .float16,
+              residual.shape == Array(a.shape.dropLast()) + [packed.dim(2)] else { return false }
+        let y = Self.splitResidual(Self.splitParts(a, packed, splits: splits), bias: bias, gamma: gamma, residual: residual)
+        nhwc[last.outputs[0]] = y
+        env[last.outputs[0]] = y.transposed(0, 3, 1, 2)
+      } else {
+        guard let residual = env[residualName], a.ndim >= 2, residual.dtype == .float16,
+              residual.shape == Array(a.shape.dropLast()) + [packed.dim(2)] else { return false }
+        let y = Self.splitBiasResidual(Self.splitParts(a, packed, splits: splits), bias: bias, residual: residual)
+        env[last.outputs[0]] = y
+      }
 
     case .qkv(let s, let outputs):
       guard let x = env[first.inputs[0]], x.shape == [s[0], s[1], 3 * s[3] * s[4]] else { return false }
@@ -1065,6 +1082,29 @@ public final class GraphExecutor {
   private static let splitResidualKernel = MLXFast.metalKernel(
     name: "split_sum_residual_fp16", inputNames: ["parts", "bias", "gamma", "residual"], outputNames: ["y"],
     source: splitResidualSource)
+
+  /// `residual + parts.sum(axis: 0) + bias`, fp16 in and out with fp32 accumulation (for 3D policy split-K blocks).
+  static func splitBiasResidual(_ parts: MLXArray, bias: MLXArray, residual: MLXArray) -> MLXArray {
+    let s = parts.dim(0), m = parts.dim(1), c = parts.dim(2)
+    precondition(c % 4 == 0)
+    return splitBiasResidualKernel(
+      [parts, bias, residual],
+      template: [("S", s), ("M", m), ("C", c)],
+      grid: (c / 4, m, 1), threadGroup: (min(c / 4, 256), 1, 1),
+      outputShapes: [residual.shape], outputDTypes: [.float16])[0]
+  }
+
+  static let splitBiasResidualSource = """
+      const int col = thread_position_in_grid.x * 4;
+      const int at = thread_position_in_grid.y * C + col;
+      float4 v = float4(*(const device half4*)(bias + col)) + float4(*(const device half4*)(residual + at));
+      for (int s = 0; s < S; s++) v += float4(*(const device half4*)(parts + s * M * C + at));
+      *(device half4*)(y + at) = half4(v);
+    """
+
+  private static let splitBiasResidualKernel = MLXFast.metalKernel(
+    name: "split_sum_bias_residual_fp16", inputNames: ["parts", "bias", "residual"], outputNames: ["y"],
+    source: splitBiasResidualSource)
 
   /// The `[splits, M, N]` partial products of a split-K matmul; their sum over axis 0 is `a @ b`.
   static func splitParts(_ a: MLXArray, _ bPacked: MLXArray, splits: Int) -> MLXArray {
