@@ -7,19 +7,31 @@ private func close(_ a: MLXArray, _ b: MLXArray) -> Bool {
   a.shape == b.shape && abs(a.asType(.float32) - b.asType(.float32)).max().item(Float.self) < 1e-4
 }
 
+private func maxError(_ a: MLXArray, _ b: MLXArray) -> Float {
+  abs(a.asType(.float32) - b.asType(.float32)).max().item(Float.self)
+}
+
 /// Runs `nodes` on random weights; the rewrites in GraphExecutor must not change the result.
 private func run(_ nodes: String, inputs: [String: MLXArray], weights: [String: MLXArray]) throws -> MLXArray {
+  try runFused(nodes, inputs: inputs, weights: weights).y
+}
+
+/// `run`, also returning which groups of nodes were emitted as one op.
+private func runFused(_ nodes: String, inputs: [String: MLXArray], weights: [String: MLXArray],
+                      fusions: Set<GraphExecutor.Fusion> = Set(GraphExecutor.Fusion.allCases)
+) throws -> (y: MLXArray, fused: [GraphExecutor.Fusion: Int]) {
   let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
   defer { try? FileManager.default.removeItem(at: dir) }
   let specs = inputs.map { #"{"name":"\#($0.key)","dtype":"float32","shape":\#($0.value.shape)}"# }.joined(separator: ",")
-  let graph = #"""
+  let json = #"""
     {"format":"bamyanggang-graph/1","metadata":{"model_checkpoint":"t","output_slices":{}},
      "inputs":[\#(specs)],"outputs":[{"name":"y","dtype":"float32","shape":[1]}],"nodes":[\#(nodes)]}
     """#
-  try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
+  try Data(json.utf8).write(to: dir.appending(path: "graph.json"))
   try save(arrays: weights, url: dir.appending(path: "weights.safetensors"))
-  return try GraphExecutor(directory: dir).run(inputs)["y"]!
+  let graph = try GraphExecutor(directory: dir, fusions: fusions)
+  return (try graph.run(inputs)["y"]!, graph.fusedCounts)
 }
 
 @Test func depthwiseConvOnShortImage() throws {
@@ -112,4 +124,165 @@ private func run(_ nodes: String, inputs: [String: MLXArray], weights: [String: 
   let badData = badHidden.withUnsafeBytes { Data($0) }
   let r2 = try session.step(["x": badData], seq: 1, start: false, outputRanges: model.defaultSentRanges)
   #expect(r2.nonFinite && r2.outputs.isEmpty && r2.historyFrames == 0)
+}
+
+// MARK: - fused groups
+
+/// `layerNorm(conv(x) + bias)` with every step in fp32, NHWC.
+private func depthwiseNormReference(_ x: MLXArray, _ w: MLXArray, _ b: MLXArray, _ nw: MLXArray, _ nb: MLXArray, eps: Float) -> MLXArray {
+  let conv = conv2d(x.asType(.float32), w.asType(.float32).transposed(0, 2, 3, 1), padding: 3, groups: w.dim(0)) + b.asType(.float32)
+  return MLXFast.layerNorm(conv, weight: nw.asType(.float32), bias: nb.asType(.float32), eps: eps)
+}
+
+/// Each way of splitting the channels over the threads (1, 2 and 4 at a time), images of 4 rows
+/// (which MLX's own depthwise kernel can't take), and one smaller than the window.
+@Test(arguments: [[8, 16, 256], [4, 8, 256], [4, 8, 512], [4, 8, 768], [8, 16, 1024], [4, 8, 2048], [5, 3, 1024]])
+func fusedDepthwiseNorm(shape: [Int]) throws {
+  let (h, w, c) = (shape[0], shape[1], shape[2])
+  let x = MLXRandom.normal([1, c, h, w]).asType(.float16)
+  let weight = (MLXRandom.normal([c, 1, 7, 7]) * 0.2).asType(.float16), bias = (MLXRandom.normal([c]) * 0.5).asType(.float16)
+  let nw = MLXRandom.uniform(low: 0.1, high: 0.6, [c]).asType(.float16), nb = (MLXRandom.normal([c]) * 0.1).asType(.float16)
+  let nodes = #"""
+    {"op":"Conv","domain":"","name":"c","inputs":["x","w","b"],"outputs":["c"],"attrs":{"group":\#(c),"pads":[3,3,3,3],"strides":[1,1],"dilations":[1,1],"auto_pad":"NOTSET"}},
+    {"op":"Transpose","domain":"","name":"t","inputs":["c"],"outputs":["t"],"attrs":{"perm":[0,2,3,1]}},
+    {"op":"LayerNormalization","domain":"","name":"n","inputs":["t","nw","nb"],"outputs":["y"],"attrs":{"axis":-1,"epsilon":6.25e-07}}
+    """#
+  let weights = ["w": weight, "b": bias, "nw": nw, "nb": nb]
+  let ref = depthwiseNormReference(x.transposed(0, 2, 3, 1), weight, bias, nw, nb, eps: 6.25e-7)
+  let fused = try runFused(nodes, inputs: ["x": x], weights: weights)
+  #expect(fused.fused == [.depthwiseNorm: 1])
+  #expect(fused.y.dtype == .float16 && fused.y.shape == [1, h, w, c] && maxError(fused.y, ref) < 2e-3)
+
+  // fp32 images don't fit the kernel: same nodes, one by one
+  let separate = try runFused(nodes, inputs: ["x": x.asType(.float32)], weights: weights)
+  #expect(separate.fused.isEmpty && maxError(separate.y, ref) < 2e-3)
+}
+
+/// The Conv's result is used twice, so it has to be there on its own.
+@Test func depthwiseNormKeepsSharedConv() throws {
+  let x = MLXRandom.normal([1, 256, 8, 8]).asType(.float16), w = (MLXRandom.normal([256, 1, 7, 7]) * 0.1).asType(.float16)
+  let zero = MLXArray.zeros([256], dtype: .float16), one = MLXArray.ones([256], dtype: .float16)
+  let out = try runFused(#"""
+    {"op":"Conv","domain":"","name":"c","inputs":["x","w","b"],"outputs":["c"],"attrs":{"group":256,"pads":[3,3,3,3]}},
+    {"op":"Transpose","domain":"","name":"t","inputs":["c"],"outputs":["t"],"attrs":{"perm":[0,2,3,1]}},
+    {"op":"LayerNormalization","domain":"","name":"n","inputs":["t","nw","b"],"outputs":["n"],"attrs":{"axis":-1}},
+    {"op":"Transpose","domain":"","name":"t2","inputs":["n"],"outputs":["n2"],"attrs":{"perm":[0,3,1,2]}},
+    {"op":"Add","domain":"","name":"a","inputs":["n2","c"],"outputs":["y"],"attrs":{}}
+    """#, inputs: ["x": x], weights: ["w": w, "b": zero, "nw": one])
+  let conv = conv2d(x.asType(.float32).transposed(0, 2, 3, 1), w.asType(.float32).transposed(0, 2, 3, 1), padding: 3, groups: 256)
+  #expect(out.fused.isEmpty)
+  #expect(maxError(out.y, (MLXFast.layerNorm(conv, eps: 1e-5) + conv).transposed(0, 3, 1, 2)) < 1e-2)
+}
+
+/// With gammas this small every product is subnormal in fp16 (below 6.1e-5), and so is the result: rounding anywhere
+/// but at the end would show. fp16 is 6e-8 apart there, so a result rounded once is within 3e-8.
+@Test(arguments: [2, 4]) func splitResidualKeepsTinyGamma(splits: Int) {
+  let (h, w, c) = (8, 16, 1024)
+  let parts = MLXRandom.uniform(low: -1.0, high: 1.0, [splits, h * w, c]).asType(.float16)
+  let bias = MLXRandom.uniform(low: -1.0, high: 1.0, [c]).asType(.float16)
+  let gamma = MLXArray.full([c], values: MLXArray(Float(1e-5)))
+  let sum = parts.asType(.float32).sum(axis: 0) + bias.asType(.float32)
+
+  let zero = MLXArray.zeros([1, h, w, c], dtype: .float16)
+  let tiny = GraphExecutor.splitResidual(parts, bias: bias, gamma: gamma, residual: zero)
+  #expect(tiny.dtype == .float16 && tiny.shape == [1, h, w, c])
+  #expect(maxError(tiny.asType(.float32, stream: .cpu), (sum * gamma).reshaped([1, h, w, c])) < 3.1e-8)
+
+  let residual = MLXRandom.uniform(low: -1.0, high: 1.0, [1, h, w, c]).asType(.float16)
+  let half = MLXArray.full([c], values: MLXArray(Float(0.5)))
+  let y = GraphExecutor.splitResidual(parts, bias: bias, gamma: half, residual: residual)
+  #expect(maxError(y, residual.asType(.float32) + sum.reshaped([1, h, w, c]) * 0.5) < 2e-3)
+}
+
+/// A whole ConvNeXt block, wired as in the driving models. Its fc2 (128 x 4096 @ 4096 x 1024) is split on NAX GPUs only.
+@Test func fusedConvNeXtBlock() throws {
+  let (h, w, c) = (8, 16, 1024)
+  func random(_ shape: [Int], _ scale: Float) -> MLXArray { (MLXRandom.normal(shape) * scale).asType(.float16) }
+  let x = random([1, c, h, w], 1)
+  let gamma = which(MLXArray(0..<c) % 2 .== 0, MLXArray(Float(1e-5)), MLXArray(Float(0.5))).asType(.float16)
+  let weights = [
+    "w": random([c, 1, 7, 7], 0.2), "b": random([c], 0.5), "nw": MLXArray.ones([c], dtype: .float16), "nb": random([c], 0.1),
+    "w1": random([c, 4 * c], 0.03), "b1": random([4 * c], 0.1), "w2": random([4 * c, c], 0.015), "b2": random([c], 0.1),
+    "one": MLXArray.ones([1, c, 1, 1], dtype: .float16), "gamma": gamma.reshaped([1, c, 1, 1]),
+  ]
+  let nodes = #"""
+    {"op":"Transpose","domain":"","name":"i1","inputs":["x"],"outputs":["i1"],"attrs":{"perm":[0,2,3,1]}},
+    {"op":"Transpose","domain":"","name":"i2","inputs":["i1"],"outputs":["r"],"attrs":{"perm":[0,3,1,2]}},
+    {"op":"Conv","domain":"","name":"c","inputs":["r","w","b"],"outputs":["c"],"attrs":{"group":1024,"pads":[3,3,3,3],"strides":[1,1],"dilations":[1,1]}},
+    {"op":"Transpose","domain":"","name":"t","inputs":["c"],"outputs":["t"],"attrs":{"perm":[0,2,3,1]}},
+    {"op":"LayerNormalization","domain":"","name":"n","inputs":["t","nw","nb"],"outputs":["n"],"attrs":{"axis":-1,"epsilon":1e-05}},
+    {"op":"MatMul","domain":"","name":"m1","inputs":["n","w1"],"outputs":["m1"],"attrs":{}},
+    {"op":"Add","domain":"","name":"a1","inputs":["m1","b1"],"outputs":["a1"],"attrs":{}},
+    {"op":"Gelu","domain":"","name":"g","inputs":["a1"],"outputs":["g"],"attrs":{"approximate":"none"}},
+    {"op":"MatMul","domain":"","name":"m2","inputs":["g","w2"],"outputs":["m2"],"attrs":{}},
+    {"op":"Add","domain":"","name":"a2","inputs":["m2","b2"],"outputs":["a2"],"attrs":{}},
+    {"op":"Transpose","domain":"","name":"t2","inputs":["a2"],"outputs":["t2"],"attrs":{"perm":[0,3,1,2]}},
+    {"op":"Mul","domain":"","name":"s","inputs":["t2","gamma"],"outputs":["s"],"attrs":{}},
+    {"op":"Add","domain":"","name":"a","inputs":["s","r"],"outputs":["y"],"attrs":{}}
+    """#
+  let f = weights.mapValues { $0.asType(.float32) }, x32 = x.asType(.float32).transposed(0, 2, 3, 1)
+  let n = depthwiseNormReference(x32, f["w"]!, f["b"]!, f["nw"]!, f["nb"]!, eps: 1e-5)
+  let a1 = matmul(n, f["w1"]!) + f["b1"]!
+  let g = 0.5 * a1 * (1 + erf(a1 * Float(0.5.squareRoot())))
+  let ref = (x32 + (matmul(g, f["w2"]!) + f["b2"]!) * gamma.asType(.float32)).transposed(0, 3, 1, 2)
+
+  let fused = try runFused(nodes, inputs: ["x": x], weights: weights)
+  let splits = GraphExecutor.hasNAX && GraphExecutor.naxSplitCount(h * w, c, 4 * c) > 1
+  #expect(fused.fused == (splits ? [.depthwiseNorm: 1, .splitResidual: 1] : [.depthwiseNorm: 1]))
+  #expect(fused.y.shape == ref.shape && maxError(fused.y, ref) < 1e-2)
+  let separate = try runFused(nodes, inputs: ["x": x], weights: weights, fusions: [])
+  #expect(separate.fused.isEmpty && maxError(separate.y, ref) < 1e-2)
+}
+
+@Test func qkvWithoutFiveDimensions() throws {
+  let x = MLXRandom.normal([1, 12, 3 * 2 * 16])
+  let r = x.reshaped([1, 12, 3, 2, 16]).transposed(2, 0, 3, 1, 4)
+  // told apart by position, so a swapped q, k or v shows
+  let ref = r[0] + 10 * r[1] + 100 * r[2]
+  let nodes = #"""
+    {"op":"Reshape","domain":"","name":"r","inputs":["x","shape"],"outputs":["r"],"attrs":{"allowzero":1}},
+    {"op":"Transpose","domain":"","name":"t","inputs":["r"],"outputs":["t"],"attrs":{"perm":[2,0,3,1,4]}},
+    {"op":"Split","domain":"","name":"s","inputs":["t"],"outputs":["s0","s1","s2"],"attrs":{"axis":0,"num_outputs":3}},
+    {"op":"Squeeze","domain":"","name":"q","inputs":["s0","zero"],"outputs":["q"],"attrs":{}},
+    {"op":"Squeeze","domain":"","name":"k","inputs":["s1","zero"],"outputs":["k"],"attrs":{}},
+    {"op":"Squeeze","domain":"","name":"v","inputs":["s2","zero"],"outputs":["v"],"attrs":{}},
+    {"op":"Mul","domain":"","name":"k10","inputs":["k","ten"],"outputs":["k10"],"attrs":{}},
+    {"op":"Mul","domain":"","name":"v100","inputs":["v","hundred"],"outputs":["v100"],"attrs":{}},
+    {"op":"Add","domain":"","name":"qk","inputs":["q","k10"],"outputs":["qk"],"attrs":{}},
+    {"op":"Add","domain":"","name":"qkv","inputs":["qk","v100"],"outputs":["y"],"attrs":{}}
+    """#
+  let weights = [
+    "shape": MLXArray([Int64(1), 12, 3, 2, 16]), "zero": MLXArray([Int64(0)]),
+    "ten": MLXArray(Float(10)), "hundred": MLXArray(Float(100)),
+  ]
+  let fused = try runFused(nodes, inputs: ["x": x], weights: weights)
+  #expect(fused.fused == [.qkv: 1] && close(fused.y, ref))
+  let separate = try runFused(nodes, inputs: ["x": x], weights: weights, fusions: [])
+  #expect(separate.fused.isEmpty && close(separate.y, ref))
+}
+
+@Test func fusedGemmHeads() throws {
+  let x = MLXRandom.normal([1, 64]).asType(.float16), sizes = [24, 3, 9]
+  var weights = ["scale": MLXArray.full([24], values: MLXArray(Float(1e-6))).asType(.float16)]
+  for (i, n) in sizes.enumerated() {
+    weights["w\(i)"] = (MLXRandom.normal([n, 64]) * 0.1).asType(.float16)
+    weights["b\(i)"] = MLXRandom.normal([n]).asType(.float16)
+  }
+  // The last head is scaled by alpha, so it isn't one of the group.
+  let nodes = #"""
+    {"op":"Gemm","domain":"","name":"g0","inputs":["x","w0","b0"],"outputs":["g0"],"attrs":{"alpha":1.0,"beta":1.0,"transA":0,"transB":1}},
+    {"op":"Gemm","domain":"","name":"g1","inputs":["x","w1","b1"],"outputs":["g1"],"attrs":{"alpha":1.0,"beta":1.0,"transA":0,"transB":1}},
+    {"op":"Mul","domain":"","name":"m","inputs":["g0","scale"],"outputs":["m0"],"attrs":{}},
+    {"op":"Gemm","domain":"","name":"g2","inputs":["x","w2","b2"],"outputs":["g2"],"attrs":{"alpha":1.0,"beta":1.0,"transA":0,"transB":1}},
+    {"op":"Gemm","domain":"","name":"g3","inputs":["x","w2","b2"],"outputs":["g3"],"attrs":{"alpha":2.0,"beta":1.0,"transA":0,"transB":1}},
+    {"op":"Concat","domain":"","name":"c","inputs":["g2","m0","g0","g1","g3"],"outputs":["y"],"attrs":{"axis":1}}
+    """#
+  func head(_ i: Int, _ alpha: Float = 1) -> MLXArray {
+    matmul(x.asType(.float32), weights["w\(i)"]!.asType(.float32).T) * alpha + weights["b\(i)"]!.asType(.float32)
+  }
+  let ref = concatenated([head(2), head(0) * weights["scale"]!.asType(.float32), head(0), head(1), head(2, 2)], axis: 1)
+  let fused = try runFused(nodes, inputs: ["x": x], weights: weights)
+  #expect(fused.fused == [.gemms: 1] && fused.y.shape == ref.shape && maxError(fused.y, ref) < 5e-3)
+  let separate = try runFused(nodes, inputs: ["x": x], weights: weights, fusions: [])
+  #expect(separate.fused.isEmpty && maxError(separate.y, ref) < 5e-3)
 }
