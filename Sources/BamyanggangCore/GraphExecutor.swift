@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import MLX
 
 public enum GraphError: Error, CustomStringConvertible {
@@ -25,7 +26,7 @@ public final class GraphExecutor {
   /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
   private var folded: Set<String> = []
   /// 2D MatMul weights stored transposed `[N, K]` (NT layout for `addMM` / non-split-K).
-  private var transposed: Set<String> = []
+  private(set) var transposed: Set<String> = []
   /// 2D MatMul weights pre-packed as `[splits, K/splits, N]` (contiguous NN layout) for batched NAX split-K.
   private var splitPacked: [String: Int] = [:]
   /// MatMul node name -> (biasWeightName, consumedAddNodeName, addOutputName) fused into `addMM`.
@@ -947,13 +948,16 @@ public final class GraphExecutor {
     }
   }
 
-  /// Whether MLX runs matmuls on the GPU's matrix units (NAX: Apple GPU family 17+, e.g. M5, on
-  /// macOS 26.2+), mirroring mlx's `is_nax_available`.
+  /// Whether the host GPU supports Apple GPU Family 10 (NAX matrix units) and Metal 4 at runtime
+  /// (macOS 26.2+), without hardcoding chip or architecture strings.
+  /// `BAMYANGGANG_NO_NAX=1` turns off our NAX code for tests. MLX itself still uses NAX.
   static let hasNAX: Bool = {
-    guard #available(macOS 26.2, *) else { return false }
-    let arch = GPU.deviceInfo().architecture  // e.g. "applegpu_g17g"
-    guard let gen = Int(arch.drop { !$0.isNumber }.prefix { $0.isNumber }), let kind = arch.last else { return false }
-    return gen >= (kind == "p" ? 18 : 17)
+    if ProcessInfo.processInfo.environment["BAMYANGGANG_NO_NAX"] == "1" { return false }
+    guard #available(macOS 26.2, *),
+          let device = MTLCreateSystemDefaultDevice(),
+          let apple10 = MTLGPUFamily(rawValue: 1010),
+          let metal4 = MTLGPUFamily(rawValue: 5002) else { return false }
+    return device.supportsFamily(apple10) && device.supportsFamily(metal4)
   }()
 
   /// Max ('s') and Ultra ('d') Apple Silicon GPUs use a 2048 tile threshold in MLX's Case-1 SIMD split-K

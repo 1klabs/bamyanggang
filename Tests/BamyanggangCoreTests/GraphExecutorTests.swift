@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import MLX
 import Testing
 @testable import BamyanggangCore
@@ -491,4 +492,82 @@ func factoredPolicyCondition(half: Bool, flatten: Bool) throws {
                          weights: ["w": w, "b": b], fusions: [])
   #expect(actual.fused[.splitResidual, default: 0] == 0)
   #expect(maxError(actual.y, ref.y) < 5e-3)
+}
+
+@Test func naxCapabilityMatchesRuntimeAndOverride() {
+  if ProcessInfo.processInfo.environment["BAMYANGGANG_NO_NAX"] == "1" {
+    #expect(!GraphExecutor.hasNAX)
+    return
+  }
+  var expected = false
+  if #available(macOS 26.2, *),
+     let device = MTLCreateSystemDefaultDevice(),
+     let apple10 = MTLGPUFamily(rawValue: 1010),
+     let metal4 = MTLGPUFamily(rawValue: 5002) {
+    expected = device.supportsFamily(apple10) && device.supportsFamily(metal4)
+  }
+  #expect(GraphExecutor.hasNAX == expected)
+}
+
+@Test(arguments: [(128, 512, 256), (3, 32, 16)]) func naxMatMul(m: Int, k: Int, n: Int) {
+  let a = MLXRandom.normal([1, m, k]), w = MLXRandom.normal([k, n]) * 0.1
+  #expect(close(GraphExecutor.matmulNAX(a, w), matmul(a, w)))
+}
+
+@Test func graphMatMulMatchesReference() throws {
+  let a = MLXRandom.normal([1, 128, 512]), w = MLXRandom.normal([512, 256]) * 0.1
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let graph = #"""
+    {"format":"bamyanggang-graph/1","metadata":{"model_checkpoint":"t","output_slices":{}},
+     "inputs":[{"name":"a","dtype":"float32","shape":[1,128,512]}],
+     "outputs":[{"name":"y","dtype":"float32","shape":[1,128,256]}],
+     "nodes":[{"op":"MatMul","domain":"","name":"mm","inputs":["a","w"],"outputs":["y"],"attrs":{}}]}
+    """#
+  try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
+  try save(arrays: ["w": w], url: dir.appending(path: "weights.safetensors"))
+  let executor = try GraphExecutor(directory: dir)
+  #expect(executor.transposed.contains("w"))  // with NAX too: only fp16 weights are split for it
+  let y = try executor.run(["a": a])["y"]!
+  #expect(close(y, matmul(a, w)))
+}
+
+@Test func sessionResetsOnNonFiniteOutput() throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let graph = #"""
+    {"format":"bamyanggang-graph/1","metadata":{"model_checkpoint":"t","output_slices":{}},
+     "inputs":[
+       {"name":"x","dtype":"float32","shape":[1,4]},
+       {"name":"state_h","dtype":"float32","shape":[1,4]}
+     ],
+     "outputs":[
+       {"name":"outputs","dtype":"float32","shape":[1,4]},
+       {"name":"next_state_h","dtype":"float32","shape":[1,4]}
+     ],
+     "nodes":[
+       {"op":"Add","domain":"","name":"add","inputs":["x","state_h"],"outputs":["outputs"],"attrs":{}},
+       {"op":"Identity","domain":"","name":"id","inputs":["outputs"],"outputs":["next_state_h"],"attrs":{}}
+     ]}
+    """#
+  try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
+  try save(arrays: ["dummy": MLXArray([Float(1)])], url: dir.appending(path: "weights.safetensors"))
+  let model = try DrivingModel(directory: dir, compile: false)
+  let session = Session(model: model)
+
+  func bytes(_ vals: [Float]) -> [String: Data] {
+    ["x": vals.withUnsafeBufferPointer { Data(buffer: $0) }]
+  }
+
+  let r1 = try session.step(bytes([1, 2, 3, 4]), seq: 1, start: true)
+  #expect(!r1.nonFinite && r1.historyFrames == 1 && r1.outputs == [1, 2, 3, 4])
+
+  let r2 = try session.step(bytes([.infinity, 0, 0, 0]), seq: 2, start: false)
+  #expect(r2.nonFinite && r2.outputs.isEmpty && r2.historyFrames == 0 && session.framesSinceReset == 0)
+
+  // State must have reset to zeros, not carried forward Inf or [1, 2, 3, 4].
+  let r3 = try session.step(bytes([0.5, 1.5, 2.5, 3.5]), seq: 3, start: false)
+  #expect(!r3.nonFinite && r3.historyFrames == 1 && r3.outputs == [0.5, 1.5, 2.5, 3.5])
 }
