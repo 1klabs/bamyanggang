@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app dmg open install mobile phone cli serve bench test check-compat check-compat-full project clean
+.PHONY: app dmg open install mobile phone cli serve bench test check-compat check-compat-ci check-compat-full project clean
 
 project:
 	xcodegen generate
@@ -66,9 +66,13 @@ test:
 check-compat:
 	python3 tools/check_compat.py
 
-# Full M1-M5 compatibility matrix: static + shader checks + CLI + Native & Simulated M1-M4 tests + macOS app
+# Headless CI matrix (VM-safe): static + shaders + CLI + build-for-testing + ProtocolTests + macOS app + iOS app
+check-compat-ci:
+	python3 tools/check_compat.py --ci
+
+# Full Apple Silicon M1-M5 matrix: static + shaders + CLI + Native & Simulated M1-M4 tests + macOS app + iOS app
 check-compat-full:
-	python3 tools/check_compat.py --run-tests --with-app
+	python3 tools/check_compat.py --run-tests --with-app --with-mobile
 
 clean:
 	rm -rf .build

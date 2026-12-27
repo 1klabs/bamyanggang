@@ -79,8 +79,59 @@ private func run(_ nodes: String, inputs: [String: MLXArray], weights: [String: 
 
 @Test func graphMatMulMatchesReference() throws {
   let a = MLXRandom.normal([1, 128, 512]), w = MLXRandom.normal([512, 256]) * 0.1
-  let y = try run(#"""
-    {"op":"MatMul","domain":"","name":"mm","inputs":["a","w"],"outputs":["y"],"attrs":{}}
-    """#, inputs: ["a": a], weights: ["w": w])
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let graph = #"""
+    {"format":"bamyanggang-graph/1","metadata":{"model_checkpoint":"t","output_slices":{}},
+     "inputs":[{"name":"a","dtype":"float32","shape":[1,128,512]}],
+     "outputs":[{"name":"y","dtype":"float32","shape":[1,128,256]}],
+     "nodes":[{"op":"MatMul","domain":"","name":"mm","inputs":["a","w"],"outputs":["y"],"attrs":{}}]}
+    """#
+  try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
+  try save(arrays: ["w": w], url: dir.appending(path: "weights.safetensors"))
+  let executor = try GraphExecutor(directory: dir)
+  // M1-M4 (!hasNAX, or BAMYANGGANG_NO_NAX=1) pre-transposes 2D MatMul weights; M5+ (hasNAX) keeps them as-is.
+  #expect(executor.transposed.contains("w") == !GraphExecutor.hasNAX)
+  let y = try executor.run(["a": a])["y"]!
   #expect(close(y, matmul(a, w)))
+}
+
+@Test func sessionResetsOnNonFiniteOutput() throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+  try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let graph = #"""
+    {"format":"bamyanggang-graph/1","metadata":{"model_checkpoint":"t","output_slices":{}},
+     "inputs":[
+       {"name":"x","dtype":"float32","shape":[1,4]},
+       {"name":"state_h","dtype":"float32","shape":[1,4]}
+     ],
+     "outputs":[
+       {"name":"outputs","dtype":"float32","shape":[1,4]},
+       {"name":"next_state_h","dtype":"float32","shape":[1,4]}
+     ],
+     "nodes":[
+       {"op":"Add","domain":"","name":"add","inputs":["x","state_h"],"outputs":["outputs"],"attrs":{}},
+       {"op":"Identity","domain":"","name":"id","inputs":["outputs"],"outputs":["next_state_h"],"attrs":{}}
+     ]}
+    """#
+  try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
+  try save(arrays: ["dummy": MLXArray([Float(1)])], url: dir.appending(path: "weights.safetensors"))
+  let model = try DrivingModel(directory: dir, compile: false)
+  let session = Session(model: model)
+
+  func bytes(_ vals: [Float]) -> [String: Data] {
+    ["x": vals.withUnsafeBufferPointer { Data(buffer: $0) }]
+  }
+
+  let r1 = try session.step(bytes([1, 2, 3, 4]), seq: 1, start: true)
+  #expect(!r1.nonFinite && r1.historyFrames == 1 && r1.outputs == [1, 2, 3, 4])
+
+  let r2 = try session.step(bytes([.infinity, 0, 0, 0]), seq: 2, start: false)
+  #expect(r2.nonFinite && r2.outputs.isEmpty && r2.historyFrames == 0 && session.framesSinceReset == 0)
+
+  // State must have reset to zeros, not carried forward Inf or [1, 2, 3, 4].
+  let r3 = try session.step(bytes([0.5, 1.5, 2.5, 3.5]), seq: 3, start: false)
+  #expect(!r3.nonFinite && r3.historyFrames == 1 && r3.outputs == [0.5, 1.5, 2.5, 3.5])
 }

@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 @main
@@ -7,6 +8,7 @@ struct BamyanggangApp: App {
   @State private var models: ModelStore
 
   init() {
+    setenv("MLX_ENABLE_TF32", "0", 0)
     let models = ModelStore()
     _models = State(initialValue: models)
     _server = State(initialValue: ServerController(models: models))

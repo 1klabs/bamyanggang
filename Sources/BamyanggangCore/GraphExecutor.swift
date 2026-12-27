@@ -26,7 +26,7 @@ public final class GraphExecutor {
   /// Nodes computed only from constants, evaluated once at load (their outputs are in `weights`).
   private var folded: Set<String> = []
   /// 2D MatMul weights stored transposed (see `prepareMatMulWeights`).
-  private var transposed: Set<String> = []
+  private(set) var transposed: Set<String> = []
   /// 2D MatMul weights stored in 8 bits (see `Quantization`).
   private var int8: [String: Int8Weight] = [:]
   /// Final MatMul of each written-out attention -> its fused form.

@@ -2,27 +2,29 @@
 """
 M1-M5 & macOS 15-27 compatibility and dual-dialect Metal shader harness for Bamyanggang.
 
-Fast mode (default, ~1-2s, CPU-only, no GPU lock needed):
-  python3 tools/check_compat.py
-  - Verifies macOS 15.0 deployment targets in Package.swift and project.yml.
-  - Verifies runtime MTLDevice.supportsFamily(1010 && 5002) capability checks behind
-    `#available(macOS 26.2, *)` + `BAMYANGGANG_NO_NAX=1` override, with zero hardcoded chip names
-    or macOS-26-only MTLGPUFamily enum cases that break macOS 15 SDK compilation.
-  - Verifies cross-module `public enum NeuralError` when App/ or Server/ references it,
-    Core ML M1-M4 fallback safeguards, M1/M2 eviction-safe Engine.standByStep, hash-pinned-only
-    Python imports in tools/coreml/convert.py, safe Metal math mode, and git index hygiene.
-  - Compiles a Metal 3.2 baseline smoke kernel (and any custom portable Metal 3 / Metal 4 NAX
-    kernels defined in GraphExecutor.swift) offline with `xcrun metal -fno-fast-math -Wall -Wextra -Werror`.
+Modes:
+  1. Fast static + offline shader gate (default, ~1-2s, CPU-only, no GPU lock needed):
+     python3 tools/check_compat.py
 
-Full verification matrix (runs GPU tests sequentially via xcodebuild):
-  python3 tools/check_compat.py --run-tests [--model-dir /path/to/model] [--with-app]
-  - Runs `make cli`, Native `make test`, Simulated M1-M4 (`TEST_RUNNER_BAMYANGGANG_NO_NAX=1 make test`),
-    and optionally `make app` (auto-restoring `project.pbxproj` if xcodegen dirties it alone).
+  2. Headless CI gate (VM-safe, zero physical GPU required):
+     python3 tools/check_compat.py --ci
+     Runs static contracts + offline Metal 3.2/4.0 shaders + `make cli` + `build-for-testing` +
+     `BamyanggangProtocolTests` (.xcresult non-zero assertion) + `make app` + `make mobile`,
+     enforcing 0 project compiler warnings and clean `project.pbxproj`.
+
+  3. Full Apple Silicon local matrix (acquires GPU sequentially via xcodebuild):
+     python3 tools/check_compat.py --run-tests --with-app [--with-mobile] [--model-dir /path/to/model]
+     Runs `make cli`, Tier A Native `make test`, Tier B Simulated M1-M4 (`BAMYANGGANG_NO_NAX=1`),
+     verifies `.xcresult` non-zero pass counts + 0 project compiler warnings, and builds macOS/iOS apps.
+
+  4. GPU-only test matrix (for CI runners with physical Apple Silicon GPU after `--ci`):
+     python3 tools/check_compat.py --gpu-tests-only [--model-dir /path/to/model]
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
 import re
 import subprocess
@@ -31,6 +33,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+PROJECT_DIRS = ("Sources", "App", "Mobile", "Tests")
+COMPILER_WARNING_RE = re.compile(r"^(?P<path>.+?):\d+:\d+:\s+warning:\s+(?P<msg>.+)$")
 
 
 class CheckFailure(Exception):
@@ -86,21 +91,38 @@ def extract_swift_multiline_string(src: str, anchor: str) -> str:
 
 
 def check_static_contracts() -> None:
-    print("=== 1. Static M1-M5 & macOS 15 Compatibility Contracts ===")
+    print("=== 1. Static M1-M5, macOS 15 & iOS 18 Compatibility Contracts ===")
 
-    # 1. macOS 15.0 deployment target preserved in Package.swift & project.yml, plus M5 TF32-safe test target
+    # 1. Deployment targets (macOS 15.0 + iOS 18.0) & M5 TF32 precision parity across CLI/App/Tests
     pkg = read("Package.swift")
-    if ".macOS(.v15)" not in pkg:
-        fail("Package.swift must keep `.macOS(.v15)` deployment target for M1-M4 / macOS 15 compatibility.")
+    if ".macOS(.v15)" not in pkg or ".iOS(.v18)" not in pkg:
+        fail("Package.swift must keep `.macOS(.v15)` and `.iOS(.v18)` deployment targets.")
     proj = read("project.yml")
-    if 'macOS: "15.0"' not in proj:
-        fail('project.yml must keep `macOS: "15.0"` deployment target.')
+    if 'macOS: "15.0"' not in proj or 'iOS: "18.0"' not in proj:
+        fail('project.yml must keep `macOS: "15.0"` and `iOS: "18.0"` deployment targets.')
     mk = read("Makefile")
     if "TEST_RUNNER_MLX_ENABLE_TF32=0" not in mk:
         fail("Makefile `test` target must set `TEST_RUNNER_MLX_ENABLE_TF32=0` so M5 NAX fp32 tests match M1-M4 precision.")
-    ok("Deployment targets pinned at macOS 15.0 (Package.swift, project.yml) and M5 TF32-safe `make test`")
+    cli_src = read("Sources/bamyanggang/Bamyanggang.swift")
+    app_src = read("App/BamyanggangApp.swift")
+    if 'setenv("MLX_ENABLE_TF32", "0", 0)' not in cli_src or 'setenv("MLX_ENABLE_TF32", "0", 0)' not in app_src:
+        fail("Bamyanggang.swift and App/BamyanggangApp.swift must default `MLX_ENABLE_TF32=0` to match `make test` and M1-M4 fp32 precision.")
+    ok("Deployment targets (macOS 15.0, iOS 18.0) and M5 TF32=0 parity across CLI, App, and `make test`")
 
-    # 2. Runtime capability detection (no hardcoded chip names or macOS-26-only enum cases)
+    # 2. iOS / CarPlay BamyanggangProtocol isolation (no MLX/Metal/CoreML/AppKit imports)
+    forbidden_ios_imports = ("import MLX", "import Metal", "import CoreML", "import AppKit")
+    for folder in ("Sources/BamyanggangProtocol", "Mobile"):
+        d = ROOT / folder
+        if not d.exists():
+            continue
+        for p in sorted(d.rglob("*.swift")):
+            lines = code_lines_without_line_comments(p.read_text(encoding="utf-8"))
+            for imp in forbidden_ios_imports:
+                if any(line.strip() == imp for line in lines):
+                    fail(f"{p.relative_to(ROOT)} has `{imp}`, breaking iOS / CarPlay target isolation.")
+    ok("BamyanggangProtocol and Mobile/ remain free of MLX, Metal, CoreML, and AppKit dependencies")
+
+    # 3. Runtime GPU capability detection (zero hardcoded chip names or macOS-26-only enum cases)
     ge = read("Sources/BamyanggangCore/GraphExecutor.swift")
     forbidden_chip_tokens = [
         "applegpu_g17g", "applegpu_g17", "applegpu_g18",
@@ -132,7 +154,7 @@ def check_static_contracts() -> None:
         fail("GraphExecutor.hasNAX must honor `BAMYANGGANG_NO_NAX=1` so M1-M4 non-NAX mode can be tested on M5+ hosts.")
     ok("Runtime GPU capability check (`supportsFamily(1010 && 5002)` + `#available(macOS 26.2, *)` + `BAMYANGGANG_NO_NAX`)")
 
-    # 3. Cross-module NeuralError visibility & CPU-fallback detection
+    # 4. Cross-module NeuralError visibility & CPU-fallback detection
     nm = read("Sources/BamyanggangCore/NeuralModel.swift")
     if "NeuralError.tooSlow" not in nm or "slowestMs" not in nm:
         fail("NeuralModel.swift must preserve `slowestMs` / `NeuralError.tooSlow` to detect silent M1-M4 CPU fallbacks.")
@@ -154,14 +176,14 @@ def check_static_contracts() -> None:
     else:
         ok("NeuralModel.swift preserves `slowestMs` / `NeuralError.tooSlow` M1-M4 CPU-fallback guard")
 
-    # 4. M1/M2 ANE idle eviction-safe standByStep
+    # 5. M1/M2 ANE idle eviction-safe standByStep
     eng = read("Sources/BamyanggangServer/Engine.swift")
     m = re.search(r"standByStep\s*=\s*Duration\.seconds\(([0-9.]+)\)", eng)
     if not m or float(m.group(1)) > 1.5:
         fail("Engine.standByStep must stay <= 1.5s (default 1s) to prevent M1/M2 ANE idle eviction spikes.")
     ok(f"Engine.standByStep = {m.group(1)}s (M1/M2 ANE eviction-safe)")
 
-    # 5. tools/coreml/convert.py stdlib + hash-pinned requirements.txt only, plus adaptive opt-out flags
+    # 6. tools/coreml/convert.py stdlib + hash-pinned requirements.txt only, macOS 15 target, & opt-out flags
     conv_src = read("tools/coreml/convert.py")
     req_src = read("tools/coreml/requirements.txt")
     pinned = set()
@@ -190,6 +212,10 @@ def check_static_contracts() -> None:
                 )
     if "--float32" not in conv_src:
         fail("tools/coreml/convert.py must preserve `--float32` for CPU reference accuracy validation.")
+    if "opset_version=ct.target.macOS15" not in conv_src or "minimum_deployment_target=ct.target.macOS15" not in conv_src:
+        fail("tools/coreml/convert.py must keep `ct.target.macOS15` for both opset_version and minimum_deployment_target.")
+    if "condition_limit" not in conv_src:
+        fail("tools/coreml/convert.py must preserve `condition_limit` metadata for Neural Engine overflow protection.")
 
     ms = read("App/ModelStore.swift")
     if "scaled_dot_product_attention" in conv_src:
@@ -203,9 +229,10 @@ def check_static_contracts() -> None:
             fail("tools/coreml/convert.py uses `constexpr_lut_to_dense` without a `--no-lut8*` opt-out flag.")
         if "--no-lut8" not in ms:
             fail("App/ModelStore.swift missing `--no-lut8*` fallback retry for LUT8 Core ML conversion.")
-    ok("tools/coreml/convert.py uses only stdlib + hash-pinned requirements and meets opt-out/retry contracts")
+    ok("tools/coreml/convert.py pinned-only imports, macOS 15 Core ML target, `condition_limit`, and opt-out contracts")
 
-    # 6. Safe Metal math mode & adaptive Metal4Executor multi-CB safety checks
+    # 7. Safe Metal math mode, file-wide MPP isolation, & adaptive Metal4Executor multi-CB safety checks
+    mpp_tokens = ("MetalPerformancePrimitives", "mpp::", "matmul2d", "cooperative_tensor")
     for path in core_swift_files:
         src = path.read_text(encoding="utf-8")
         lines = code_lines_without_line_comments(src)
@@ -214,6 +241,12 @@ def check_static_contracts() -> None:
                 fail(f"{path.relative_to(ROOT)} enables fast Metal math mode; custom shaders must use `.safe`.")
             if any("fastMathEnabled = true" in line for line in lines):
                 fail(f"{path.relative_to(ROOT)} enables `fastMathEnabled = true`; custom shaders must stay IEEE-safe.")
+        if any(tok in line for line in lines for tok in mpp_tokens):
+            if path.name not in ("GraphExecutor.swift", "Metal4Shaders.swift") and "hasNAX" not in src:
+                fail(
+                    f"{path.relative_to(ROOT)} uses Metal 4 / MPP primitives without `hasNAX` gating "
+                    "(must stay isolated to GraphExecutor.hasNAX or Metal4Shaders/Metal4Executor)."
+                )
 
     if exists("Sources/BamyanggangCore/Metal4Executor.swift"):
         m4 = read("Sources/BamyanggangCore/Metal4Executor.swift")
@@ -224,16 +257,24 @@ def check_static_contracts() -> None:
                 fail("Metal4Executor.swift multi-CB split must use MTLSharedEvent and drain cb0.waitUntilCompleted() on error paths.")
         ok("Metal4Executor.swift gated on GraphExecutor.hasNAX (and multi-CB sync verified)")
 
-    # 7. Repo hygiene: no tracked weights, mlmodelc/mlpackage bundles, or profraw
+    # 8. Built-in ABBA runner self-test (when present)
+    abba_tool = ROOT / "tools/bench_abba.py"
+    if abba_tool.exists():
+        res = subprocess.run([sys.executable, str(abba_tool), "--self-test"], capture_output=True, text=True)
+        if res.returncode != 0:
+            fail(f"tools/bench_abba.py --self-test failed:\n{res.stderr.strip()}")
+        ok("tools/bench_abba.py parser and ABBA statistical self-test passed")
+
+    # 9. Repo hygiene: no tracked weights, mlmodelc/mlpackage bundles, profraw, or .DS_Store
     tracked = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], text=True).splitlines()
-    bad_exts = (".onnx", ".safetensors", ".mlmodelc", ".mlpackage", ".profraw")
+    bad_exts = (".onnx", ".safetensors", ".mlmodelc", ".mlpackage", ".profraw", ".DS_Store")
     bad_files = [
         f for f in tracked
         if f.endswith(bad_exts) or "/.mlmodelc/" in f or ".mlmodelc/" in f or ".mlpackage/" in f
     ]
     if bad_files:
-        fail(f"Tracked model/profile artifacts found in git index: {bad_files[:5]}")
-    ok("Git index clean of model weights, .mlmodelc/.mlpackage bundles, and *.profraw")
+        fail(f"Tracked model/profile/system artifacts found in git index: {bad_files[:5]}")
+    ok("Git index clean of model weights, .mlmodelc/.mlpackage bundles, *.profraw, and .DS_Store")
 
 
 def compile_metal(source: str, std: str, label: str) -> bool:
@@ -435,67 +476,191 @@ template [[host_name("nax_spk_s3")]] [[kernel]] decltype(nax_splitk_parts_fp16<3
             ok("Metal 4 NAX kernels compile cleanly with `-std=metal4.0 -fno-fast-math -Wall -Wextra -Werror`")
 
 
-def run_step(cmd: list[str], env: dict[str, str] | None = None, label: str = "") -> None:
+def is_project_file(path_str: str) -> bool:
+    try:
+        resolved = Path(path_str).resolve()
+    except OSError:
+        return False
+    if "/.build/" in str(resolved):
+        return False
+    for d in PROJECT_DIRS:
+        base = (ROOT / d).resolve()
+        if resolved == base or base in resolved.parents:
+            return True
+    return False
+
+
+def run_step(
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    label: str = "",
+    forbid_project_warnings: bool = True,
+) -> None:
     print(f"  [RUN] {label}: {' '.join(cmd)}", flush=True)
     e = os.environ.copy()
     if env:
         e.update(env)
-    res = subprocess.run(cmd, cwd=ROOT, env=e)
-    if res.returncode != 0:
-        fail(f"{label} failed with exit code {res.returncode}")
-    ok(f"{label} passed")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=ROOT,
+        env=e,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert proc.stdout is not None
+    project_warnings: list[str] = []
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        if forbid_project_warnings:
+            m = COMPILER_WARNING_RE.match(line.strip())
+            if m and is_project_file(m.group("path")):
+                project_warnings.append(line.strip())
+    rc = proc.wait()
+    if rc != 0:
+        fail(f"{label} failed with exit code {rc}")
+    if project_warnings:
+        sample = "\n".join(project_warnings[:5])
+        fail(f"{label} produced {len(project_warnings)} project compiler warning(s):\n{sample}")
+    ok(f"{label} passed (0 project warnings)")
 
 
-def run_test_matrix(model_dir: str | None, with_app: bool) -> None:
-    print("\n=== 3. Dual-Tier Build & Runtime Test Matrix (Native + Simulated M1-M4) ===")
-    run_step(["make", "cli"], label="make cli (Release)")
+def verify_xcresult(result_bundle: Path, label: str) -> tuple[int, int, int]:
+    raw = subprocess.check_output(
+        ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result_bundle)],
+        text=True,
+    )
+    summary = json.loads(raw)
+    result = summary.get("result")
+    passed = int(summary.get("passedTests", 0))
+    failed = int(summary.get("failedTests", 0))
+    total = int(summary.get("totalTestCount", 0))
+    if result != "Passed" or failed != 0 or passed <= 0:
+        fail(f"{label} xcresult check failed: result={result}, passed={passed}, failed={failed}, total={total}")
+    ok(f"{label} verified non-zero test execution (passed={passed}, failed={failed}, total={total})")
+    return passed, failed, total
 
-    base_env = {}
+
+def xcode_pkg_test(
+    label: str,
+    env: dict[str, str] | None = None,
+    only_testing: str | None = None,
+    without_building: bool = False,
+) -> tuple[int, int, int]:
+    action = "test-without-building" if without_building else "test"
+    with tempfile.TemporaryDirectory(prefix="bamyanggang-xcresult-") as tmp:
+        bundle = Path(tmp) / "result.xcresult"
+        cmd = [
+            "xcodebuild", action,
+            "-workspace", ".swiftpm/xcode/package.xcworkspace",
+            "-derivedDataPath", ".build/xcode-pkg",
+            "-scheme", "bamyanggang-Package",
+            "-destination", "platform=macOS",
+            "-resultBundlePath", str(bundle),
+            "-skipMacroValidation", "-skipPackagePluginValidation", "-quiet",
+        ]
+        if only_testing:
+            cmd.append(f"-only-testing:{only_testing}")
+        merged_env = {"TEST_RUNNER_MLX_ENABLE_TF32": "0"}
+        if env:
+            merged_env.update(env)
+        run_step(cmd, env=merged_env, label=label)
+        return verify_xcresult(bundle, label)
+
+
+def run_app_or_mobile_build(target: str, label: str) -> None:
+    yml_dirty = bool(
+        subprocess.check_output(["git", "-C", str(ROOT), "diff", "--", "project.yml"], text=True).strip()
+    )
+    pbx_before = subprocess.check_output(
+        ["git", "-C", str(ROOT), "diff", "--", "Bamyanggang.xcodeproj/project.pbxproj"], text=True
+    )
+    run_step(["make", target], label=label)
+    pbx_after = subprocess.check_output(
+        ["git", "-C", str(ROOT), "diff", "--", "Bamyanggang.xcodeproj/project.pbxproj"], text=True
+    )
+    if not yml_dirty and pbx_after != pbx_before:
+        subprocess.run(["git", "-C", str(ROOT), "checkout", "--", "Bamyanggang.xcodeproj/project.pbxproj"], check=True)
+        ok("Restored xcodegen-touched Bamyanggang.xcodeproj/project.pbxproj")
+
+
+def run_gpu_test_tiers(model_dir: str | None) -> None:
+    base_env: dict[str, str] = {}
     if model_dir:
         base_env["TEST_RUNNER_BAMYANGGANG_MODEL_DIR"] = model_dir
 
-    run_step(["make", "test"], env=base_env, label="make test (Tier A: Native host GPU)")
-    run_step(
-        ["make", "test"],
+    xcode_pkg_test("make test (Tier A: Native host GPU)", env=base_env)
+    xcode_pkg_test(
+        "make test (Tier B: Simulated M1-M4 via BAMYANGGANG_NO_NAX=1)",
         env={**base_env, "TEST_RUNNER_BAMYANGGANG_NO_NAX": "1"},
-        label="make test (Tier B: Simulated M1-M4 via BAMYANGGANG_NO_NAX=1)",
     )
 
+
+def run_ci_matrix() -> None:
+    print("\n=== 3. Headless CI Build & Protocol Test Matrix (VM-safe, 0 Project Warnings) ===")
+    run_step(["make", "cli"], label="make cli (Release)")
+    run_step(
+        [
+            "xcodebuild", "build-for-testing",
+            "-workspace", ".swiftpm/xcode/package.xcworkspace",
+            "-derivedDataPath", ".build/xcode-pkg",
+            "-scheme", "bamyanggang-Package",
+            "-destination", "platform=macOS",
+            "-skipMacroValidation", "-skipPackagePluginValidation", "-quiet",
+        ],
+        label="xcodebuild build-for-testing (all SwiftPM test targets)",
+    )
+    xcode_pkg_test(
+        "BamyanggangProtocolTests (CPU-only OIP & Bluetooth contract tests)",
+        only_testing="BamyanggangProtocolTests",
+        without_building=True,
+    )
+    run_app_or_mobile_build("app", "make app (Bamyanggang.app Release)")
+    run_app_or_mobile_build("mobile", "make mobile (BamyanggangMobile iOS Simulator Release)")
+
+
+def run_test_matrix(model_dir: str | None, with_app: bool, with_mobile: bool) -> None:
+    print("\n=== 3. Dual-Tier Build & Runtime Test Matrix (Native + Simulated M1-M4) ===")
+    run_step(["make", "cli"], label="make cli (Release)")
+    run_gpu_test_tiers(model_dir)
     if with_app:
-        yml_dirty = bool(
-            subprocess.check_output(["git", "-C", str(ROOT), "diff", "--", "project.yml"], text=True).strip()
-        )
-        pbx_before = subprocess.check_output(
-            ["git", "-C", str(ROOT), "diff", "--", "Bamyanggang.xcodeproj/project.pbxproj"], text=True
-        )
-        run_step(["make", "app"], label="make app (Bamyanggang.app Release)")
-        pbx_after = subprocess.check_output(
-            ["git", "-C", str(ROOT), "diff", "--", "Bamyanggang.xcodeproj/project.pbxproj"], text=True
-        )
-        if not yml_dirty and pbx_after != pbx_before:
-            subprocess.run(["git", "-C", str(ROOT), "checkout", "--", "Bamyanggang.xcodeproj/project.pbxproj"], check=True)
-            ok("Restored xcodegen-touched Bamyanggang.xcodeproj/project.pbxproj")
+        run_app_or_mobile_build("app", "make app (Bamyanggang.app Release)")
+    if with_mobile:
+        run_app_or_mobile_build("mobile", "make mobile (BamyanggangMobile iOS Simulator Release)")
 
 
 def main() -> int:
     global ROOT
     parser = argparse.ArgumentParser(description="Bamyanggang M1-M5 compatibility & shader harness")
     parser.add_argument("--repo", default=str(ROOT), help="Repository root to inspect (default: script parent)")
-    parser.add_argument("--run-tests", action="store_true", help="Run make cli + Native & Simulated M1-M4 make test")
+    parser.add_argument("--ci", action="store_true",
+                        help="Run VM-safe CI matrix (cli + build-for-testing + ProtocolTests + app + mobile)")
+    parser.add_argument("--run-tests", action="store_true",
+                        help="Run full Apple Silicon matrix (cli + Native & Simulated M1-M4 make test)")
+    parser.add_argument("--gpu-tests-only", action="store_true",
+                        help="Run Native & Simulated M1-M4 GPU test tiers only (skip static/shader/build steps)")
     parser.add_argument(
         "--model-dir",
         default=os.environ.get("TEST_RUNNER_BAMYANGGANG_MODEL_DIR"),
         help="Optional converted model directory (e.g. impala-1.2) for real-model tests",
     )
     parser.add_argument("--with-app", action="store_true", help="Also build Bamyanggang.app (`make app`)")
+    parser.add_argument("--with-mobile", action="store_true", help="Also build BamyanggangMobile (`make mobile`)")
     args = parser.parse_args()
     ROOT = Path(args.repo).resolve()
 
     try:
-        check_static_contracts()
-        check_metal_shader_dialects()
-        if args.run_tests:
-            run_test_matrix(args.model_dir, args.with_app)
+        if args.gpu_tests_only:
+            print("=== GPU Runtime Test Matrix (Native + Simulated M1-M4) ===")
+            run_gpu_test_tiers(args.model_dir)
+        else:
+            check_static_contracts()
+            check_metal_shader_dialects()
+            if args.ci:
+                run_ci_matrix()
+            if args.run_tests:
+                run_test_matrix(args.model_dir, args.with_app, args.with_mobile)
     except CheckFailure as exc:
         print(f"\n[FAIL] {exc}", file=sys.stderr)
         return 1

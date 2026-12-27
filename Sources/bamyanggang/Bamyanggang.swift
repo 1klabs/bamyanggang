@@ -24,6 +24,7 @@ struct Serve: AsyncParsableCommand {
   var model = "Models/big_driving"
 
   func run() async throws {
+    setenv("MLX_ENABLE_TF32", "0", 0)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
     let engine = try Engine(modelDirectory: URL(fileURLWithPath: model))
@@ -93,6 +94,7 @@ struct Profile: AsyncParsableCommand {
   @Option(help: "Slowest nodes to list.") var top = 15
 
   func run() async throws {
+    setenv("MLX_ENABLE_TF32", "0", 0)
     let directory = URL(fileURLWithPath: model)
     let compiled = try DrivingModel(directory: directory)
     guard compiled.neural == nil else { throw ValidationError("profile is for models that run through MLX, see neural-bench") }
@@ -160,6 +162,7 @@ struct Soak: AsyncParsableCommand {
   @Option(help: "Seconds between report lines.") var every = 30.0
 
   func run() async throws {
+    setenv("MLX_ENABLE_TF32", "0", 0)
     let driving = try DrivingModel(directory: URL(fileURLWithPath: model))
     let session = Session(model: driving)
     let frame = Dictionary(uniqueKeysWithValues: driving.inputs.map { ($0.name, Data(count: $0.shape.reduce(1, *) * DrivingModel.dtype($0.dtype).size)) })
