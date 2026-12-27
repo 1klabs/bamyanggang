@@ -1,5 +1,7 @@
 # Bamyanggang 전 계층 성능 극대화 캠페인 리포트 (`$perf-frontier`)
 
+이 문서는 오래되어 지금 코드와 다를 수 있습니다. 소스가 우선이니, 참고하기 전에 소스를 먼저 확인하세요.
+
 > **대상 저장소**: `1klabs/bamyanggang` (브랜치 `perf/frontier-opt`, 기준선 `b4cd890` (`v0.1.5`) → 최종 챔피언 `5a3e976`)  
 > **측정 플랫폼**: Apple M5 Max (`18C`: 6P/12E, `40C` Metal 4 NAX GPU, `64 GB` 통합 메모리, `macOS 27.3.1`, AC 전원)  
 > **실측 모델**: openpilot `Impala Model v1.2` (`764 MB` ONNX, `97.2 GFLOP/step`, 40-프레임 시퀀스 평가 클립; 비추적 경로 `/tmp/bamyanggang-models/` 전용)  
