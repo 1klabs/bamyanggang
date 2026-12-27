@@ -21,6 +21,13 @@ public enum Server {
   static let maxBody = 4 << 20
   static let headerLength = HTTPField.Name(OpenInference.headerLengthField)!
 
+  /// NIO pins the readable storage until the last Data slice is released. Keep the
+  /// body and its tensor slices read-only, including while waiting for a sequence turn.
+  static func zeroCopyData(from buffer: ByteBuffer) -> Data {
+    guard buffer.readableBytes > 0 else { return Data() }
+    return Data(buffer: buffer, byteTransferStrategy: .noCopy)
+  }
+
   /// Runs until the surrounding task is cancelled. `onRunning` fires once the socket is bound.
   public static func run(engine: Engine, host: String, port: Int, logger: Logger,
                          onRunning: @escaping @Sendable () async -> Void = {}) async throws {
@@ -75,25 +82,33 @@ public enum Server {
     router.post("/v2/models/{model}/infer") { request, ctx -> Response in
       try checkModel(ctx)
       let begin = DispatchTime.now().uptimeNanoseconds
-      func ms() -> Double { Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6 }
-      let body = Data(buffer: try await request.body.collect(upTo: maxBody))
-      let arrive = ms()
-      await engine.recordTraffic(in: body.count, out: 0)
+      let body = zeroCopyData(from: try await request.body.collect(upTo: maxBody))
+      let arrive = Double(DispatchTime.now().uptimeNanoseconds - begin) / 1e6
       let headerLen = request.headers[headerLength].flatMap(Int.init)
+      let decoded: DecodedInferRequest
       do {
-        let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
-        let (response, binary) = try await engine.infer(decoded, client: ctx.remoteAddress?.ipAddress, arriveUs: Int(arrive * 1e3))
-        let (out, outHeaderLen) = try InferResponseEncoder.encode(response, binary: binary)
-        await engine.recordAnswer(out: out.count, step: Double(response.parameters?["infer_us"]?.int ?? 0) / 1e3, arrive: arrive, server: ms())
-        var headers: HTTPFields = [.contentType: outHeaderLen == nil ? "application/json" : "application/octet-stream"]
-        if let outHeaderLen { headers[headerLength] = String(outHeaderLen) }
-        return Response(status: .ok, headers: headers, body: .init(byteBuffer: ByteBuffer(data: out)))
+        decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLen)
       } catch let e as InferError {
-        await engine.recordError()
+        await engine.recordError(bytesIn: body.count)
         return try json(ErrorResponse(e.description), status: .badRequest)
       } catch let e as DecodingError {
-        await engine.recordError()
+        await engine.recordError(bytesIn: body.count)
         return try json(ErrorResponse("malformed inference header: \(e)"), status: .badRequest)
+      }
+      do {
+        let (outBuf, outHeaderLen) = try await engine.inferEncoded(
+          decoded,
+          client: ctx.remoteAddress?.ipAddress,
+          bytesIn: body.count,
+          requestStartNs: begin,
+          arriveMs: arrive
+        )
+        var headers: HTTPFields = [.contentType: outHeaderLen == nil ? "application/json" : "application/octet-stream"]
+        if let outHeaderLen { headers[headerLength] = String(outHeaderLen) }
+        return Response(status: .ok, headers: headers, body: .init(byteBuffer: outBuf))
+      } catch let e as InferError {
+        await engine.recordError(bytesIn: 0)
+        return try json(ErrorResponse(e.description), status: .badRequest)
       }
     }
     return router

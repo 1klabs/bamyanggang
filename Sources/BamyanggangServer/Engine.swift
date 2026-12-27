@@ -1,5 +1,6 @@
 import Foundation
 import MLX
+import NIOCore
 import BamyanggangCore
 import BamyanggangProtocol
 
@@ -48,9 +49,16 @@ public actor Engine {
   private static let thermalEventsKept = 20
 
   private let model: DrivingModel
-  private var sessions: [Int: (session: Session, lastUsed: UInt64)] = [:]
+  private let allocator = ByteBufferAllocator()
+  private var sessions: [Int: (session: Session, lastUsed: UInt64, generation: UInt64)] = [:]
+  private var nextSessionGen: UInt64 = 0
   private var status = EngineStatus()
-  private var latencies: [Double] = []
+  private var latencyRing = [Double](repeating: 0, count: Engine.latencyWindow)
+  private var latencyWrite = 0
+  private var latencyCount = 0
+  private enum WaitOutcome { case ready, superseded, cancelled }
+  private var nextWaiterId: UInt64 = 0
+  private var turnWaiters: [Int: [(id: UInt64, seq: Int, cont: CheckedContinuation<WaitOutcome, Never>)]] = [:]
   private let started = DispatchTime.now().uptimeNanoseconds
   /// when the comma's current unbroken stream of frames began
   private var servingSince: UInt64?
@@ -58,8 +66,9 @@ public actor Engine {
   private var standingBy: Task<Void, Never>?
   /// when a client last asked whether the server is ready
   private var readyAsked: [String?: UInt64] = [:]
-  /// macOS lets go of the model between 5 and 15 s after its last step (M2). A frame that arrives during one of these waits for it, 30 ms at most: one in 35 does.
-  private static let standByStep = Duration.seconds(1), standByFor = Duration.seconds(120)
+  /// macOS lets go of an idle Neural Engine model after 5–15 s; stepping every 1 s keeps it resident across M1–M5 Macs.
+  private static let standByStep = Duration.seconds(1)
+  private static let standByFor = Duration.seconds(120)
   private static let readyCountsNs: UInt64 = 10_000_000_000
   /// the frames since the last thermal reading, in ms: the model's step, and from their first bytes until all of them was there and until the answer was ready
   private var sinceThermal: [(step: Double, arrive: Double, server: Double)] = []
@@ -138,7 +147,7 @@ public actor Engine {
         if start - lastFrame > 1_000_000_000 {  // someone else's frames keep the model as well, and shouldn't wait
           if (try? session.stepBlank()) != nil { standBySteps.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
         }
-        try? await Task.sleep(for: Self.standByStep)
+        try? await Task.sleep(until: min(ContinuousClock.now + Self.standByStep, until), clock: .continuous)
       }
       if !Task.isCancelled { status.isStandingBy = false }
     }
@@ -150,15 +159,38 @@ public actor Engine {
     status.isStandingBy = false
   }
 
+  private func appendLatency(_ ms: Double) {
+    latencyRing[latencyWrite] = ms
+    latencyWrite = latencyWrite + 1 == Self.latencyWindow ? 0 : latencyWrite + 1
+    if latencyCount < Self.latencyWindow { latencyCount += 1 }
+  }
+
+  private func orderedLatencies() -> [Double] {
+    guard latencyCount > 0 else { return [] }
+    if latencyCount < Self.latencyWindow { return Array(latencyRing[0..<latencyCount]) }
+    var out = [Double]()
+    out.reserveCapacity(Self.latencyWindow)
+    out.append(contentsOf: latencyRing[latencyWrite..<Self.latencyWindow])
+    out.append(contentsOf: latencyRing[0..<latencyWrite])
+    return out
+  }
+
   public func snapshot() -> EngineStatus {
     var s = status
-    s.recentLatencyMs = Array(latencies.suffix(120))
-    if !latencies.isEmpty {
-      let sorted = latencies.sorted()
+    let ordered = orderedLatencies()
+    s.recentLatencyMs = Array(ordered.suffix(120))
+    if !ordered.isEmpty {
+      let sorted = ordered.sorted()
       s.inferP50Ms = sorted[sorted.count / 2]
       s.inferP99Ms = sorted[min(sorted.count - 1, sorted.count * 99 / 100)]
     }
     return s
+  }
+
+  /// Single actor hop returning both `EngineStatus` and `ServerStatus` (avoids double sort in UI polling).
+  public func pollStatus() -> (EngineStatus, ServerStatus) {
+    let s = snapshot()
+    return (s, makeServerStatus(from: s))
   }
 
   /// Samples the temperature sensors once a second until cancelled, logging while the comma is
@@ -199,8 +231,11 @@ public actor Engine {
 
   /// For `GET /bamyanggang/v1/status` (remote dashboards).
   public func serverStatus() -> ServerStatus {
-    let s = snapshot()
-    return ServerStatus(
+    makeServerStatus(from: snapshot())
+  }
+
+  private func makeServerStatus(from s: EngineStatus) -> ServerStatus {
+    ServerStatus(
       modelName: model.metadata.modelName, modelCheckpoint: s.modelCheckpoint, backend: s.backend, ready: s.ready,
       uptimeSeconds: Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9,
       requests: s.requests, errors: s.errors, bytesIn: s.bytesIn, bytesOut: s.bytesOut, lastClient: s.lastClient,
@@ -212,19 +247,14 @@ public actor Engine {
       })
   }
 
-  func recordError() {
+  func recordError(bytesIn: Int = 0) {
+    status.bytesIn += bytesIn
     status.errors += 1
   }
 
   func recordTraffic(in received: Int, out sent: Int) {
     status.bytesIn += received
     status.bytesOut += sent
-  }
-
-  /// A frame's answer is ready: its size, and the times that `sinceThermal` keeps. One call, as the answer waits for it.
-  func recordAnswer(out sent: Int, step: Double, arrive: Double, server: Double) {
-    recordTraffic(in: 0, out: sent)
-    sinceThermal.append((step, arrive, server))
   }
 
   func modelMetadata() throws -> ModelMetadataResponse {
@@ -242,9 +272,66 @@ public actor Engine {
       parameters: parameters)
   }
 
-  /// arriveUs: what the frame took to arrive, which the comma can't tell from the time its answer takes
-  func infer(_ req: DecodedInferRequest, client: String?, arriveUs: Int) async throws -> (InferResponse, [String: [Float]]) {
-    await waitForTurn(req)
+  /// Single-actor-hop inference + response encoding for the HTTP hot path.
+  func inferEncoded(
+    _ req: DecodedInferRequest,
+    client: String?,
+    bytesIn: Int,
+    requestStartNs: UInt64,
+    arriveMs: Double
+  ) async throws -> (ByteBuffer, Int?) {
+    status.bytesIn += bytesIn
+    let arriveUs = Int(arriveMs * 1e3)
+    let (sent, historyFrames, nonFinite, micros, wantsBinary) = try await runInfer(req, client: client)
+
+    let outBuf: ByteBuffer
+    let outHeaderLen: Int?
+    if wantsBinary {
+      let header = InferResponseEncoder.encodeDrivingBinaryHeader(
+        modelName: Self.modelName,
+        id: req.request.id,
+        historyFrames: historyFrames,
+        nonFinite: nonFinite,
+        inferUs: micros,
+        arriveUs: arriveUs,
+        outputCount: sent.count
+      )
+      let headerBytes = header.utf8.count
+      let payloadBytes = sent.count * MemoryLayout<Float>.stride
+      var buf = allocator.buffer(capacity: headerBytes + payloadBytes)
+      buf.writeString(header)
+      if payloadBytes > 0 {
+        sent.withUnsafeBytes { raw in
+          _ = buf.writeBytes(raw)
+        }
+        outHeaderLen = headerBytes
+      } else {
+        outHeaderLen = nil
+      }
+      outBuf = buf
+    } else {
+      let response = InferResponse(
+        modelName: Self.modelName, id: req.request.id,
+        parameters: [
+          "history_frames": .int(historyFrames),
+          "non_finite": .bool(nonFinite),
+          "infer_us": .int(micros),
+          "arrive_us": .int(arriveUs),
+        ],
+        outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32, data: sent)])
+      let (out, hLen) = try InferResponseEncoder.encode(response, binary: [:])
+      outBuf = allocator.buffer(data: out)
+      outHeaderLen = hLen
+    }
+
+    let serverMs = Double(DispatchTime.now().uptimeNanoseconds - requestStartNs) / 1e6
+    status.bytesOut += outBuf.readableBytes
+    sinceThermal.append((Double(micros) / 1e3, arriveMs, serverMs))
+    return (outBuf, outHeaderLen)
+  }
+
+  private func runInfer(_ req: DecodedInferRequest, client: String?) async throws -> (sent: [Float], historyFrames: Int, nonFinite: Bool, micros: Int, wantsBinary: Bool) {
+    try await waitForTurn(req)
     let params = req.request.parameters ?? [:]
     let sequenceId = params["sequence_id"]?.int ?? 0
     let start = params["sequence_start"]?.bool ?? false
@@ -256,19 +343,20 @@ public actor Engine {
       throw InferError.staleFrame(seq: seq, last: last)
     }
     let t0 = DispatchTime.now().uptimeNanoseconds
-    var frame: [String: Data] = [:]
+    var frame: [String: Data] = Dictionary(minimumCapacity: inputs.count)
     for meta in inputs { frame[meta.name] = try req.tensor(meta) }
 
     let session = self.session(for: sequenceId, start: start)
-    let result = try session.step(frame, seq: seq, start: start)
-    if params["sequence_end"]?.bool == true { sessions[sequenceId] = nil }
+    let result = try session.step(frame, seq: seq, start: start, outputRanges: sentRanges)
+    let endSequence = params["sequence_end"]?.bool == true
+    if endSequence { sessions[sequenceId] = nil }
+    wakeTurnWaiters(for: sequenceId, lastSeq: endSequence ? nil : session.lastSeq, superseded: endSequence)
 
     let t1 = DispatchTime.now().uptimeNanoseconds
-    let micros = (t1 - t0) / 1000
+    let micros = Int((t1 - t0) / 1000)
     if servingSince == nil || t1 - lastFrame >= Self.servingGapNs { servingSince = t1 }
     lastFrame = t1
-    latencies.append(Double(micros) / 1000)
-    if latencies.count > Self.latencyWindow { latencies.removeFirst(latencies.count - Self.latencyWindow) }
+    appendLatency(Double(micros) / 1000)
     status.requests += 1
     endStandBy()  // together with the next line: the app holds off macOS's own work for as long as either says so
     status.lastRequest = Date()
@@ -277,33 +365,72 @@ public actor Engine {
     status.historyFrames = result.historyFrames
     if result.nonFinite { status.errors += 1 }
 
-    let sent = result.outputs.isEmpty ? [] : sentRanges.flatMap { result.outputs[$0] }
-    let response = InferResponse(
-      modelName: Self.modelName, id: req.request.id,
-      parameters: [
-        "history_frames": .int(result.historyFrames),
-        "non_finite": .bool(result.nonFinite),
-        "infer_us": .int(Int(micros)),
-        "arrive_us": .int(arriveUs),
-      ],
-      outputs: [InferOutputTensor(name: "outputs", shape: [1, sent.count], datatype: .fp32,
-                                  data: req.wantsBinary("outputs") ? nil : sent)])
-    return (response, req.wantsBinary("outputs") ? ["outputs": sent] : [:])
+    return (result.outputs, result.historyFrames, result.nonFinite, micros, req.wantsBinary("outputs"))
   }
 
   /// Holds a frame (actor reentrancy lets the others in) until its sequence has stepped the frame
-  /// before it, or its sequence's first frame has arrived.
-  private func waitForTurn(_ req: DecodedInferRequest) async {
+  /// before it, or its sequence's first frame has arrived. Event-driven via CheckedContinuation.
+  private func waitForTurn(_ req: DecodedInferRequest) async throws {
+    try Task.checkCancellation()
     let params = req.request.parameters ?? [:]
     guard params["sequence_start"]?.bool != true, let seq = req.request.id.flatMap(Int.init) else { return }
     let id = params["sequence_id"]?.int ?? 0
-    let deadline = DispatchTime.now().uptimeNanoseconds + Self.reorderWindowNs
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-      // No session (evicted, or its first frame still on the way): nothing to wait for.
-      guard let last = sessions[id]?.session.lastSeq else { return }
-      if seq <= last + 1 { return }
-      try? await Task.sleep(nanoseconds: 500_000)
+    guard let entry = sessions[id], let last = entry.session.lastSeq, seq > last + 1 else { return }
+    let parkedGen = entry.generation
+
+    nextWaiterId &+= 1
+    let waiterId = nextWaiterId
+    let timeoutTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: Self.reorderWindowNs)
+      await self?.resumeWaiter(sequenceId: id, waiterId: waiterId, outcome: .ready)
     }
+    let outcome = await withTaskCancellationHandler {
+      await withCheckedContinuation { (cont: CheckedContinuation<WaitOutcome, Never>) in
+        if Task.isCancelled {
+          cont.resume(returning: .cancelled)
+          return
+        }
+        // Re-check before parking in case state changed before continuation installation.
+        guard let current = sessions[id], current.generation == parkedGen,
+              let currentLast = current.session.lastSeq, seq > currentLast + 1 else {
+          cont.resume(returning: sessions[id]?.generation == parkedGen ? .ready : .superseded)
+          return
+        }
+        turnWaiters[id, default: []].append((waiterId, seq, cont))
+      }
+    } onCancel: {
+      Task { await self.resumeWaiter(sequenceId: id, waiterId: waiterId, outcome: .cancelled) }
+    }
+    timeoutTask.cancel()
+    if outcome == .cancelled || Task.isCancelled { throw CancellationError() }
+    if params["sequence_id"] != nil,
+       outcome == .superseded || sessions[id]?.generation != parkedGen {
+      throw InferError.staleFrame(seq: seq, last: sessions[id]?.session.lastSeq ?? last)
+    }
+  }
+
+  private func wakeTurnWaiters(for sequenceId: Int, lastSeq: Int?, superseded: Bool) {
+    guard let list = turnWaiters[sequenceId], !list.isEmpty else { return }
+    var remaining: [(id: UInt64, seq: Int, cont: CheckedContinuation<WaitOutcome, Never>)] = []
+    var toResume: [CheckedContinuation<WaitOutcome, Never>] = []
+    for entry in list {
+      if lastSeq == nil || entry.seq <= lastSeq! + 1 {
+        toResume.append(entry.cont)
+      } else {
+        remaining.append(entry)
+      }
+    }
+    if remaining.isEmpty { turnWaiters.removeValue(forKey: sequenceId) } else { turnWaiters[sequenceId] = remaining }
+    let outcome: WaitOutcome = superseded ? .superseded : .ready
+    for cont in toResume { cont.resume(returning: outcome) }
+  }
+
+  private func resumeWaiter(sequenceId: Int, waiterId: UInt64, outcome: WaitOutcome) {
+    guard var list = turnWaiters[sequenceId],
+          let idx = list.firstIndex(where: { $0.id == waiterId }) else { return }
+    let entry = list.remove(at: idx)
+    if list.isEmpty { turnWaiters.removeValue(forKey: sequenceId) } else { turnWaiters[sequenceId] = list }
+    entry.cont.resume(returning: outcome)
   }
 
   private func session(for id: Int, start: Bool) -> Session {
@@ -312,12 +439,17 @@ public actor Engine {
       sessions[id]?.lastUsed = now
       return existing.session
     }
-    if sessions[id] == nil, sessions.count >= Self.maxSessions,
-       let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+    if sessions[id] != nil {
+      // A restarted sequence supersedes any out-of-order frames queued for the previous drive.
+      wakeTurnWaiters(for: id, lastSeq: nil, superseded: true)
+    } else if sessions.count >= Self.maxSessions,
+              let oldest = sessions.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
       sessions[oldest.key] = nil
+      wakeTurnWaiters(for: oldest.key, lastSeq: nil, superseded: true)
     }
+    nextSessionGen &+= 1
     let session = Session(model: model)
-    sessions[id] = (session, now)
+    sessions[id] = (session, now, nextSessionGen)
     return session
   }
 }

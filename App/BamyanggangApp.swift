@@ -8,6 +8,7 @@ struct BamyanggangApp: App {
   @State private var models: ModelStore
 
   init() {
+    // Keep fp32 layers at full 23-bit precision on NAX GPUs (fp16 layers still use NAX).
     setenv("MLX_ENABLE_TF32", "0", 0)
     let models = ModelStore()
     _models = State(initialValue: models)

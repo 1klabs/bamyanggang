@@ -24,15 +24,22 @@ struct Serve: AsyncParsableCommand {
   var model = "Models/big_driving"
 
   func run() async throws {
+    // Keep fp32 layers at full 23-bit precision on NAX GPUs (fp16 layers still use NAX).
     setenv("MLX_ENABLE_TF32", "0", 0)
     var logger = Logger(label: "bamyanggang")
     logger.logLevel = .info
     let engine = try Engine(modelDirectory: URL(fileURLWithPath: model))
     let status = await engine.snapshot()
     logger.info("model \(status.modelCheckpoint), device=\(Device.defaultDevice()); compiling…")
-    let log = logger
-    try await Server.run(engine: engine, host: host, port: port, logger: logger) {
-      log.info("listening on \(host):\(port)")
+    let server = Task.detached(priority: .high) { [host, port, logger] in
+      try await Server.run(engine: engine, host: host, port: port, logger: logger) {
+        logger.info("listening on \(host):\(port)")
+      }
+    }
+    try await withTaskCancellationHandler {
+      try await server.value
+    } onCancel: {
+      server.cancel()
     }
   }
 }
