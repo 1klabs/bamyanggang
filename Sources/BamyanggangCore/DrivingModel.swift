@@ -117,6 +117,12 @@ public final class DrivingModel {
   public var engineName: String { neural != nil ? "neural engine" : "mlx graph" }
 
   public var backend: String { neural == nil ? "mlx" : "coreml" }
+  /// Only layouts whose turn columns Session knows how to clear support this request.
+  var desireQueueIndex: Int? {
+    states.firstIndex { $0.name == "state_desire_q" && $0.dtype == "float32" && $0.shape == [132, 1, 8] }
+  }
+  public var supportsClearTurnDesire: Bool { neural != nil || desireQueueIndex != nil }
+
   /// Whether MLX holds the weights, and so should keep its memory wired.
   public var usesMLX: Bool { mlx != nil }
 

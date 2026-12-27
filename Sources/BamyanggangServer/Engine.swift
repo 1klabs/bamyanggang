@@ -263,6 +263,7 @@ public actor Engine {
       "model_checkpoint": .string(model.metadata.modelCheckpoint),
       "output_slices": .string(slices),
       "stateful": .bool(true),
+      "clear_turn_desire": .bool(model.supportsClearTurnDesire),
     ]
     if let name = model.metadata.modelName {
       parameters["model_name"] = .string(name)
@@ -347,7 +348,8 @@ public actor Engine {
     for meta in inputs { frame[meta.name] = try req.tensor(meta) }
 
     let session = self.session(for: sequenceId, start: start)
-    let result = try session.step(frame, seq: seq, start: start, outputRanges: sentRanges)
+    let result = try session.step(frame, seq: seq, start: start, outputRanges: sentRanges,
+                                  clearTurnDesire: params["clear_turn_desire"]?.bool == true)
     let endSequence = params["sequence_end"]?.bool == true
     if endSequence { sessions[sequenceId] = nil }
     wakeTurnWaiters(for: sequenceId, lastSeq: endSequence ? nil : session.lastSeq, superseded: endSequence)

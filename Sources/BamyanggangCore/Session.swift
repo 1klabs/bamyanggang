@@ -58,13 +58,22 @@ public final class Session {
   ///   the history, like a camera frame modeld drops when a slow model can't keep up.
   public private(set) var skippedFrames = 0
 
-  public func step(_ frame: [String: Data], seq: Int?, start: Bool) throws -> StepResult {
-    try step(frame, seq: seq, start: start, outputRanges: nil)
+  /// A turn can be pulsed again just before it ends. Clear only the two turn
+  /// columns. This frame's pulse is appended afterwards, and all other state survives.
+  static func clearTurns(in history: inout [Float]) {
+    for offset in stride(from: 0, to: history.count, by: 8) {
+      history[offset + 1] = 0
+      history[offset + 2] = 0
+    }
+  }
+
+  public func step(_ frame: [String: Data], seq: Int?, start: Bool, clearTurnDesire: Bool = false) throws -> StepResult {
+    try step(frame, seq: seq, start: start, outputRanges: nil, clearTurnDesire: clearTurnDesire)
   }
 
   /// Like `step(_:seq:start:)`, but when `outputRanges` is non-nil only returns the concatenated slices
   /// while still verifying finiteness over the full output tensor (including hidden_state).
-  public func step(_ frame: [String: Data], seq: Int?, start: Bool, outputRanges: [Range<Int>]?) throws -> StepResult {
+  public func step(_ frame: [String: Data], seq: Int?, start: Bool, outputRanges: [Range<Int>]?, clearTurnDesire: Bool = false) throws -> StepResult {
     if start { reset() }
     if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
     lastSeq = seq
@@ -72,11 +81,19 @@ public final class Session {
     let outputs: [Float], next: State, nonFinite: Bool
     switch state {
     case .neural(let neural, let queues):
+      if clearTurnDesire && !start { Self.clearTurns(in: &queues.desire) }
       let r = try BigStack.run { Result { try neural.stepRanges(frame, state: queues, ranges: outputRanges) } }.get()
       outputs = r.outputs
       nonFinite = r.nonFinite
       next = state
-    case .mlx(let arrays):
+    case .mlx(var arrays):
+      if clearTurnDesire && !start, let i = model.desireQueueIndex {
+        // The previous step has been evaluated. Copy just this 4 KiB queue;
+        // avoid compiling a new scatter operation on the first turn.
+        var history = arrays[i].asArray(Float.self)
+        Self.clearTurns(in: &history)
+        arrays[i] = MLXArray(history, arrays[i].shape)
+      }
       let feeds = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, MLXArray(frame[$0.name]!, $0.shape, dtype: DrivingModel.dtype($0.dtype))) })
       if let outputRanges, outputRanges == model.defaultSentRanges {
         let (sent, finite, new) = model.stepSent(feeds, state: arrays)
