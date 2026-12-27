@@ -257,6 +257,9 @@ xcrun coremlcompiler compile .build/neural.mlpackage Models/springbock-coreml/
 make serve ARGS="--model Models/springbock-coreml"
 ```
 
+If the server says that this Mac's Neural Engine doesn't take the model, convert it again with `--no-sdpa` at the end. Some chips refuse Core ML's own
+attention operation in some models: an M4 takes it in Impala v1.2, but not in the others. The app does this by itself.
+
 ### Where it is in the code
 
 - `Sources/BamyanggangCore/NeuralModel.swift`: runs the model, keeps the image, feature and desire history, checks the inputs, keeps a core awake

@@ -25,7 +25,7 @@ public final class Session {
   }
 
   private static func initialState(_ model: DrivingModel) -> State {
-    if let neural = model.neural { .neural(neural, NeuralModel.State()) } else { .mlx(model.initialState()) }
+    if let neural = model.neural { .neural(neural, neural.makeState()) } else { .mlx(model.initialState()) }
   }
 
   /// Neural Engine only: the last step's parts, in ms.
@@ -45,7 +45,7 @@ public final class Session {
 
   /// A step on zeros, for the time it takes: for a session that no real frame goes to.
   public func stepBlank() throws {
-    _ = try step(model.blankFrame, seq: nil, start: false)
+    _ = try step(model.blankFrame, seq: nil, start: false, outputRanges: model.defaultSentRanges)
   }
 
   public func reset() {
@@ -68,15 +68,23 @@ public final class Session {
   }
 
   public func step(_ frame: [String: Data], seq: Int?, start: Bool, clearTurnDesire: Bool = false) throws -> StepResult {
+    try step(frame, seq: seq, start: start, outputRanges: nil, clearTurnDesire: clearTurnDesire)
+  }
+
+  /// Like `step(_:seq:start:)`, but when `outputRanges` is non-nil only returns the concatenated slices
+  /// while still verifying finiteness over the full output tensor (including hidden_state).
+  public func step(_ frame: [String: Data], seq: Int?, start: Bool, outputRanges: [Range<Int>]?, clearTurnDesire: Bool = false) throws -> StepResult {
     if start { reset() }
     if let seq, let lastSeq, !start, seq > lastSeq + 1 { skippedFrames += seq - lastSeq - 1 }
     lastSeq = seq
 
-    let outputs: [Float], next: State
+    let outputs: [Float], next: State, nonFinite: Bool
     switch state {
     case .neural(let neural, let queues):
       if clearTurnDesire && !start { Self.clearTurns(in: &queues.desire) }
-      outputs = try BigStack.run { Result { try neural.step(frame, state: queues) } }.get()
+      let r = try BigStack.run { Result { try neural.stepRanges(frame, state: queues, ranges: outputRanges) } }.get()
+      outputs = r.outputs
+      nonFinite = r.nonFinite
       next = state
     case .mlx(var arrays):
       if clearTurnDesire && !start, let i = model.desireQueueIndex {
@@ -87,13 +95,41 @@ public final class Session {
         arrays[i] = MLXArray(history, arrays[i].shape)
       }
       let feeds = Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, MLXArray(frame[$0.name]!, $0.shape, dtype: DrivingModel.dtype($0.dtype))) })
-      let (out, new) = model.step(feeds, state: arrays)
-      eval([out] + new)
-      outputs = out.asType(.float32).asArray(Float.self)
-      next = .mlx(new)
+      if let outputRanges, outputRanges == model.defaultSentRanges {
+        let (sent, finite, new) = model.stepSent(feeds, state: arrays)
+        eval([sent, finite] + new)
+        if finite.item(Bool.self) {
+          outputs = sent.asArray(Float.self)
+          nonFinite = false
+        } else {
+          outputs = []
+          nonFinite = true
+        }
+        next = .mlx(new)
+      } else {
+        let (out, new) = model.step(feeds, state: arrays)
+        eval([out] + new)
+        let all = out.asType(.float32).asArray(Float.self)
+        if all.allSatisfy(\.isFinite) {
+          if let outputRanges {
+            let total = outputRanges.reduce(0) { $0 + $1.count }
+            var sliced = [Float]()
+            sliced.reserveCapacity(total)
+            for r in outputRanges { sliced.append(contentsOf: all[r]) }
+            outputs = sliced
+          } else {
+            outputs = all
+          }
+          nonFinite = false
+        } else {
+          outputs = []
+          nonFinite = true
+        }
+        next = .mlx(new)
+      }
     }
 
-    guard outputs.allSatisfy(\.isFinite) else {
+    guard !nonFinite else {
       // A poisoned feature queue would propagate forever; start over.
       reset()  // keeps lastSeq: the next frame runs at once, on an empty history
       return StepResult(outputs: [], historyFrames: 0, nonFinite: true)

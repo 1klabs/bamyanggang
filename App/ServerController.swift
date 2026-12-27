@@ -230,7 +230,7 @@ final class ServerController {
         let elapsed = max(0.001, Double((now - last).components.attoseconds) / 1e18 + Double((now - last).components.seconds))
         last = now
         if let engine = self.engine {
-          let snapshot = await engine.snapshot()
+          let (snapshot, serverStatus) = await engine.pollStatus()
           let instant = Double(max(0, snapshot.requests - self.lastRequestCount)) / elapsed
           self.lastRequestCount = snapshot.requests
           self.requestRate = self.requestRate * 0.6 + instant * 0.4
@@ -240,7 +240,7 @@ final class ServerController {
           self.lastBytes = (snapshot.bytesIn, snapshot.bytesOut)
           self.recentMbps = (self.recentMbps + [(self.mbpsIn, self.mbpsOut)]).suffix(120)
           if snapshot != self.status { self.status = snapshot }
-          self.bluetooth.value = await engine.serverStatus().compactEncoded()
+          self.bluetooth.value = serverStatus.compactEncoded()
         }
         let driving = self.state == .running && (self.status.lastRequest.map { Date().timeIntervalSince($0) < 5 } ?? false)
         let ahead = self.state == .running && self.status.isStandingBy

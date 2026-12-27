@@ -1,10 +1,69 @@
 import Foundation
 import Testing
 @testable import BamyanggangProtocol
+#if BAMYANGGANG_SERVER_TESTS
+import NIOCore
+@testable import BamyanggangServer
+#endif
 
 private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Data, Int) {
   let header = try JSONEncoder().encode(request)
   return (blobs.reduce(header, +), header.count)
+}
+
+// The standalone protocol test target links only BamyanggangProtocol. Enable
+// BAMYANGGANG_SERVER_TESTS when building this file with the server and NIO.
+#if BAMYANGGANG_SERVER_TESTS
+@Test func emptyRequestBufferHasEmptyBody() {
+  #expect(Server.zeroCopyData(from: ByteBuffer()).isEmpty)
+  var consumed = ByteBuffer(string: "prefix")
+  consumed.moveReaderIndex(to: consumed.writerIndex)
+  #expect(Server.zeroCopyData(from: consumed).isEmpty)
+}
+
+private func requestBody(_ bytes: Data) -> Data {
+  var buffer = ByteBuffer(string: "prefix")
+  buffer.moveReaderIndex(to: buffer.writerIndex)
+  buffer.writeBytes(bytes)
+  let body = Server.zeroCopyData(from: buffer)
+  buffer.withUnsafeReadableBytes { readable in
+    body.withUnsafeBytes { raw in
+      #expect(raw.count == readable.count)
+      #expect(raw.baseAddress == readable.baseAddress)
+    }
+  }
+  return body
+}
+#else
+private func requestBody(_ bytes: Data) -> Data {
+  (Data([0xff]) + bytes).dropFirst()
+}
+#endif
+
+@Test func binaryTensorRetainsRequestStorage() throws {
+  let image = Data((0..<256).map(UInt8.init))
+  let meta = TensorMetadata(name: "img", datatype: .uint8, shape: [1, image.count])
+  func decode() throws -> DecodedInferRequest {
+    let req = InferRequest(id: "7", parameters: ["sequence_id": .int(42), "binary_data_output": .bool(true)], inputs: [
+      InferInputTensor(name: meta.name, shape: meta.shape, datatype: meta.datatype, parameters: ["binary_data_size": .int(image.count)]),
+    ])
+    let (bytes, headerLength) = try binaryBody(req, [image])
+    let body = requestBody(bytes)
+    let decoded = try DecodedInferRequest.decode(body: body, headerLength: headerLength)
+    let tensor = try decoded.tensor(meta)
+    body.withUnsafeBytes { raw in
+      tensor.withUnsafeBytes { slice in
+        #expect(slice.baseAddress == raw.baseAddress?.advanced(by: headerLength))
+      }
+    }
+    return decoded
+  }
+
+  let decoded = try decode()
+  #expect(decoded.request.id == "7")
+  #expect(decoded.request.parameters?["sequence_id"]?.int == 42)
+  #expect(decoded.wantsBinary("outputs"))
+  #expect(try decoded.tensor(meta) == image)
 }
 
 @Test func decodesBinaryTensorsInDeclaredOrder() throws {
@@ -137,4 +196,55 @@ private func binaryBody(_ request: InferRequest, _ blobs: [Data]) throws -> (Dat
   var data = status.compactEncoded()
   data.replaceSubrange(10..<18, with: [UInt8](repeating: 0xFF, count: 8))  // requests, after version, flags, uptime
   #expect(throws: ServerStatus.CompactError.self) { try ServerStatus(compact: data) }
+}
+
+@Test func fastBinaryHeaderRoundTripsWithJSONDecoder() throws {
+  for id: String? in [nil, "42", "req-\"quote\"\\slash\nline"] {
+    for nonFinite in [false, true] {
+      let count = nonFinite ? 0 : 2068
+      let json = InferResponseEncoder.encodeDrivingBinaryHeader(
+        modelName: "driving_policy",
+        id: id,
+        historyFrames: nonFinite ? 0 : 17,
+        nonFinite: nonFinite,
+        inferUs: 12345,
+        arriveUs: 98,
+        outputCount: count
+      )
+      let decoded = try JSONDecoder().decode(InferResponse.self, from: Data(json.utf8))
+      #expect(decoded.modelName == "driving_policy")
+      #expect(decoded.id == id)
+      #expect(decoded.parameters?["history_frames"]?.int == (nonFinite ? 0 : 17))
+      #expect(decoded.parameters?["non_finite"]?.bool == nonFinite)
+      #expect(decoded.parameters?["infer_us"]?.int == 12345)
+      #expect(decoded.parameters?["arrive_us"]?.int == 98)
+      #expect(decoded.outputs.count == 1)
+      #expect(decoded.outputs[0].shape == [1, count])
+      #expect(decoded.outputs[0].datatype == .fp32)
+      #expect(decoded.outputs[0].parameters?["binary_data_size"]?.int == count * 4)
+    }
+  }
+}
+
+@Test func fastHeaderMatchesJSONDecoderOnNumericEdgeCases() throws {
+  // Distinct large/scientific integer sequence_ids must stay exact .int (never collapse to .double -> session 0).
+  let cases: [(String, Int)] = [
+    ("1e16", 10_000_000_000_000_000),
+    ("2e16", 20_000_000_000_000_000),
+    ("9007199254740993", 9_007_199_254_740_993),
+    ("9007199254740995", 9_007_199_254_740_995),
+  ]
+  for (literal, expected) in cases {
+    let json = #"{"parameters":{"sequence_id":\#(literal)},"inputs":[]}"#
+    let decoded = try DecodedInferRequest.decode(body: Data(json.utf8), headerLength: nil)
+    #expect(decoded.request.parameters?["sequence_id"] == .int(expected))
+    #expect(decoded.request.parameters?["sequence_id"]?.int == expected)
+  }
+  // Malformed fractional or overflowing tensor shapes must be rejected, matching JSONDecoder.
+  for badShape in ["[1, 4.9]", "[1, 9223372036854775808]", "[1, 1e30]"] {
+    let json = #"{"inputs":[{"name":"x","datatype":"UINT8","shape":\#(badShape),"parameters":{"binary_data_size":4}}]}"#
+    #expect(throws: DecodingError.self) {
+      _ = try DecodedInferRequest.decode(body: Data(json.utf8), headerLength: json.utf8.count)
+    }
+  }
 }

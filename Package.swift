@@ -53,5 +53,14 @@ let package = Package(
       name: "BamyanggangCoreTests",
       dependencies: ["BamyanggangCore", .product(name: "MLX", package: "mlx-swift")]
     ),
+    .testTarget(
+      name: "BamyanggangServerTests",
+      dependencies: [
+        "BamyanggangServer",
+        "BamyanggangCore",
+        "BamyanggangProtocol",
+        .product(name: "Hummingbird", package: "hummingbird"),
+      ]
+    ),
   ]
 )

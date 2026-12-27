@@ -60,7 +60,7 @@ bench: cli
 	$(CLI) bench $(ARGS)
 
 test:
-	xcodebuild test $(PKG) -scheme bamyanggang-Package $(XCFLAGS)
+	TEST_RUNNER_MLX_ENABLE_TF32=0 xcodebuild test $(PKG) -scheme bamyanggang-Package $(XCFLAGS)
 
 clean:
 	rm -rf .build
