@@ -6,7 +6,7 @@ CONFIG ?= Release
 CLI := .build/xcode-pkg/Build/Products/$(CONFIG)/bamyanggang
 APP := .build/xcode/Build/Products/$(CONFIG)/Bamyanggang.app
 
-.PHONY: app dmg open install mobile phone cli serve bench test check-compat check-compat-ci check-compat-full project clean
+.PHONY: app dmg open install mobile phone cli serve bench test check-compat check-compat-static check-compat-full project clean
 
 project:
 	xcodegen generate
@@ -62,13 +62,13 @@ bench: cli
 test:
 	TEST_RUNNER_MLX_ENABLE_TF32=0 xcodebuild test $(PKG) -scheme bamyanggang-Package $(XCFLAGS)
 
-# Fast (~2s) M1-M5 compatibility contract + offline Metal 3.2 / Metal 4.0 shader compilation check
+# Cross-platform (<1s, Linux/macOS) static M1-M5 contract checks (mirrors .github/workflows/ci.yml)
+check-compat-static:
+	python3 tools/check_compat.py --static-only
+
+# Fast (~2s, macOS) static M1-M5 compatibility contracts + offline Metal 3.2 / Metal 4.0 shader compilation
 check-compat:
 	python3 tools/check_compat.py
-
-# Headless CI matrix (VM-safe): static + shaders + CLI + build-for-testing + ProtocolTests + macOS app + iOS app
-check-compat-ci:
-	python3 tools/check_compat.py --ci
 
 # Full Apple Silicon M1-M5 matrix: static + shaders + CLI + Native & Simulated M1-M4 tests + macOS app + iOS app
 check-compat-full:

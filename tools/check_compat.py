@@ -3,21 +3,21 @@
 M1-M5 & macOS 15-27 compatibility and dual-dialect Metal shader harness for Bamyanggang.
 
 Modes:
-  1. Fast static + offline shader gate (default, ~1-2s, CPU-only, no GPU lock needed):
+  1. Static-only cross-platform gate (Linux/macOS, <1s, used by GitHub Actions ubuntu-latest CI):
+     python3 tools/check_compat.py --static-only
+
+  2. Fast static + offline shader gate (default on macOS, ~1-2s, CPU-only, no GPU lock needed):
      python3 tools/check_compat.py
 
-  2. Headless CI gate (VM-safe, zero physical GPU required):
+  3. Headless macOS build + ProtocolTests gate (VM-safe, zero physical GPU required):
      python3 tools/check_compat.py --ci
-     Runs static contracts + offline Metal 3.2/4.0 shaders + `make cli` + `build-for-testing` +
-     `BamyanggangProtocolTests` (.xcresult non-zero assertion) + `make app` + `make mobile`,
-     enforcing 0 project compiler warnings and clean `project.pbxproj`.
 
-  3. Full Apple Silicon local matrix (acquires GPU sequentially via xcodebuild):
+  4. Full Apple Silicon local matrix (acquires GPU sequentially via xcodebuild):
      python3 tools/check_compat.py --run-tests --with-app [--with-mobile] [--model-dir /path/to/model]
      Runs `make cli`, Tier A Native `make test`, Tier B Simulated M1-M4 (`BAMYANGGANG_NO_NAX=1`),
      verifies `.xcresult` non-zero pass counts + 0 project compiler warnings, and builds macOS/iOS apps.
 
-  4. GPU-only test matrix (for CI runners with physical Apple Silicon GPU after `--ci`):
+  5. GPU-only test matrix (Native + Simulated M1-M4 GPU tests only):
      python3 tools/check_compat.py --gpu-tests-only [--model-dir /path/to/model]
 """
 from __future__ import annotations
@@ -231,7 +231,7 @@ def check_static_contracts() -> None:
             fail("App/ModelStore.swift missing `--no-lut8*` fallback retry for LUT8 Core ML conversion.")
     ok("tools/coreml/convert.py pinned-only imports, macOS 15 Core ML target, `condition_limit`, and opt-out contracts")
 
-    # 7. Safe Metal math mode, file-wide MPP isolation, & adaptive Metal4Executor multi-CB safety checks
+    # 7. Safe Metal math mode, file-wide MPP isolation, portable kernel MPP-leak check, & Metal4Executor sync
     mpp_tokens = ("MetalPerformancePrimitives", "mpp::", "matmul2d", "cooperative_tensor")
     for path in core_swift_files:
         src = path.read_text(encoding="utf-8")
@@ -247,6 +247,20 @@ def check_static_contracts() -> None:
                     f"{path.relative_to(ROOT)} uses Metal 4 / MPP primitives without `hasNAX` gating "
                     "(must stay isolated to GraphExecutor.hasNAX or Metal4Shaders/Metal4Executor)."
                 )
+
+    for anchor in (
+        "depthwiseNorm4Source",
+        "depthwiseNormPSource",
+        "qkvNormHeader",
+        "qkvNormSource",
+        "splitResidualSource",
+        "splitBiasResidualSource",
+    ):
+        if f"static let {anchor}" in ge:
+            body = extract_swift_multiline_string(ge, f"static let {anchor}")
+            for forbidden in mpp_tokens:
+                if forbidden in body:
+                    fail(f"Portable M1-M4 kernel `{anchor}` references Metal 4/MPP symbol `{forbidden}`!")
 
     if exists("Sources/BamyanggangCore/Metal4Executor.swift"):
         m4 = read("Sources/BamyanggangCore/Metal4Executor.swift")
@@ -634,8 +648,10 @@ def main() -> int:
     global ROOT
     parser = argparse.ArgumentParser(description="Bamyanggang M1-M5 compatibility & shader harness")
     parser.add_argument("--repo", default=str(ROOT), help="Repository root to inspect (default: script parent)")
+    parser.add_argument("--static-only", action="store_true",
+                        help="Run cross-platform static contract checks only (Linux/ubuntu-latest CI safe, no Xcode/xcrun)")
     parser.add_argument("--ci", action="store_true",
-                        help="Run VM-safe CI matrix (cli + build-for-testing + ProtocolTests + app + mobile)")
+                        help="Run headless macOS CI matrix (cli + build-for-testing + ProtocolTests + app + mobile)")
     parser.add_argument("--run-tests", action="store_true",
                         help="Run full Apple Silicon matrix (cli + Native & Simulated M1-M4 make test)")
     parser.add_argument("--gpu-tests-only", action="store_true",
@@ -654,6 +670,8 @@ def main() -> int:
         if args.gpu_tests_only:
             print("=== GPU Runtime Test Matrix (Native + Simulated M1-M4) ===")
             run_gpu_test_tiers(args.model_dir)
+        elif args.static_only:
+            check_static_contracts()
         else:
             check_static_contracts()
             check_metal_shader_dialects()

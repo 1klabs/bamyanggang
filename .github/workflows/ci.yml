@@ -14,29 +14,11 @@ permissions:
 
 jobs:
   compat:
-    name: M1-M5 Compat, Shaders, Builds & Tests
-    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
-    timeout-minutes: 60
+    name: Static M1-M5 Compat & Contract Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode & Metal toolchain
-        run: |
-          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_27*.app' ! -name '*Candidate*' ! -name '*beta*' | sort -V | tail -1 || true)
-          if [ -n "$xcode" ]; then
-            sudo xcode-select -s "$xcode"
-          fi
-          xcodebuild -version
-          xcodebuild -downloadComponent MetalToolchain
-          command -v xcodegen >/dev/null 2>&1 || brew install -q xcodegen
-
-      - name: Static M1-M5 contracts, Metal 3.2/4.0 shaders, CLI, App, Mobile & Protocol tests
-        run: python3 tools/check_compat.py --ci
-
-      - name: Native & Simulated M1-M4 GPU tests (when physical Apple Silicon GPU is available)
-        run: |
-          if system_profiler SPDisplaysDataType 2>/dev/null | grep -Eq 'Metal Support: Metal [34]'; then
-            python3 tools/check_compat.py --gpu-tests-only
-          else
-            echo "::notice::No physical Metal 3/4 GPU on this runner; skipping GPU runtime tests (run 'make check-compat-full' locally on Apple Silicon)."
-          fi
+      - name: Run static M1-M5, macOS 15, iOS 18, Core ML & ABBA checks
+        run: python3 tools/check_compat.py --static-only

@@ -9,10 +9,10 @@ This repository (`1klabs/bamyanggang`) serves openpilot's large stateful driving
 SwiftPM's `swift build` cannot compile MLX's Metal shaders; always build and test through `Makefile` / `xcodebuild`:
 
 ```sh
-make check-compat          # Stage 1 (~1–2s, CPU-only): static M1–M5 / macOS 15 / iOS 18 rules + offline Metal 3.2 / 4.0 shader compile
-make check-compat-ci       # Stage 2 (VM-safe CI): check-compat + CLI + build-for-testing + ProtocolTests + macOS app + iOS app
-make check-compat-full     # Stage 3 (Apple Silicon full gate): check-compat + CLI + Native & Simulated M1–M4 (NO_NAX=1) tests + macOS & iOS apps
-python3 tools/bench_abba.py --preset profile-p50 --base-cmd "..." --cand-cmd "..."  # Stage 4: symmetric A1->B1->B2->A2 ABBA evidence
+make check-compat-static   # Stage 0 (<1s, Linux/macOS, PR CI): static M1–M5 / macOS 15 / iOS 18 contracts + convert.py + bench_abba self-test
+make check-compat          # Stage 1 (~1–2s, macOS CPU-only): Stage 0 + offline Metal 3.2 / 4.0 shader compile
+make check-compat-full     # Stage 2 (Apple Silicon full gate): Stage 1 + CLI + Native & Simulated M1–M4 (NO_NAX=1) tests + macOS & iOS apps
+python3 tools/bench_abba.py --preset profile-p50 --base-cmd "..." --cand-cmd "..."  # Stage 3: symmetric A1->B1->B2->A2 ABBA evidence
 ```
 
 Individual build/test targets:
@@ -26,7 +26,7 @@ make mobile                # Release iOS/CarPlay app for iOS Simulator (Bamyangg
 
 - Pass `TEST_RUNNER_BAMYANGGANG_MODEL_DIR=/path/to/model` with `make test` or `make check-compat-full` when running optional real-model integration tests.
 - `project.yml` is the source of truth for `Bamyanggang.xcodeproj`. If `make app` or `make mobile` (`xcodegen generate`) modifies `Bamyanggang.xcodeproj/project.pbxproj` without a `project.yml` change, restore it with `git checkout -- Bamyanggang.xcodeproj/project.pbxproj` (`tools/check_compat.py` automates this).
-- **0 errors and 0 project warnings** are strictly enforced across `Sources/`, `App/`, `Mobile/`, and `Tests/` by `tools/check_compat.py` and `.github/workflows/ci.yml`.
+- **0 errors and 0 project warnings** are strictly enforced across `Sources/`, `App/`, `Mobile/`, and `Tests/` by `tools/check_compat.py` locally (`make check-compat-full`). `.github/workflows/ci.yml` runs `python3 tools/check_compat.py --static-only` on GitHub-hosted `ubuntu-latest` (~5s, zero macOS or self-hosted runner required).
 - Test runs verified through `tools/check_compat.py` inspect `.xcresult` summaries via `xcrun xcresulttool` and fail on zero executed tests (`passedTests == 0`), preventing silent filter/scheme misconfigurations.
 
 ---
