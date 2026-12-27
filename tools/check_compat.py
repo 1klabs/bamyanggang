@@ -225,10 +225,12 @@ def check_static_contracts() -> None:
             if required not in ms:
                 fail(f"App/ModelStore.swift missing required M1-M4 Core ML SDPA retry safeguard: `{required}`.")
     if "constexpr_lut_to_dense" in conv_src:
-        if "--no-lut8" not in conv_src:
-            fail("tools/coreml/convert.py uses `constexpr_lut_to_dense` without a `--no-lut8*` opt-out flag.")
-        if "--no-lut8" not in ms:
-            fail("App/ModelStore.swift missing `--no-lut8*` fallback retry for LUT8 Core ML conversion.")
+        lut8_opt_in = "'--lut8" in conv_src or '"--lut8' in conv_src
+        if not lut8_opt_in:
+            if "--no-lut8" not in conv_src:
+                fail("tools/coreml/convert.py uses `constexpr_lut_to_dense` by default without a `--no-lut8*` opt-out flag.")
+            if "--no-lut8" not in ms:
+                fail("App/ModelStore.swift missing `--no-lut8*` fallback retry for default-ON LUT8 Core ML conversion.")
     ok("tools/coreml/convert.py pinned-only imports, macOS 15 Core ML target, `condition_limit`, and opt-out contracts")
 
     # 7. Safe Metal math mode, file-wide MPP isolation, portable kernel MPP-leak check, & Metal4Executor sync
