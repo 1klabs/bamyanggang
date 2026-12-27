@@ -520,16 +520,16 @@ public final class NeuralModel {
   }
 }
 
-enum NeuralError: LocalizedError, CustomStringConvertible {
+public enum NeuralError: LocalizedError, CustomStringConvertible {
   case unsupported(String)
   case tooSlow(Double)
-  var description: String {
+  public var description: String {
     switch self {
     case .unsupported(let s): s
     case .tooSlow(let ms): "This Mac's Neural Engine doesn't take the model: Core ML runs it on the CPU, at \(Int(ms)) ms a frame, too slow to drive with."
     }
   }
-  var errorDescription: String? { description }
+  public var errorDescription: String? { description }
 }
 
 /// Keeps one performance core busy while a step runs. The thread that runs the step only waits for the Neural Engine, and with no

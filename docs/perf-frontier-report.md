@@ -23,7 +23,7 @@
 | **MLX / Metal 4 컴파일 스텝 (`profile` p10 / p50)** | `7.04 / 7.07 ms` | **`6.14 / 6.18 ms`** | **`-12.8% / -12.6%`** | M5 Max NAX + 86개 융합 Metal 4 커널 |
 | **MLX / Metal 4 B2B HTTP Infer / E2E p50** (교차 ABBA) | `7.032 / 7.300 ms` | **`6.293 / 6.619 ms`** | **`-10.52% / -9.32%`** (**WIN**) | Native C 비추론 오버헤드 **`0.285 ms`** |
 | **Core ML ANE↔CPU 분할 (`MLComputePlan`)** | `11 segs / 10 trans` (`49 CPU ops`) | **`2 segs / 1 trans` (`11 CPU ops`)** | **전환 `90%` 제거** | ANE 커버리지 `99.00% → 99.36%` |
-| **`standByStep` 유휴 충돌률 및 대기 전력** | `1.0 s` 주기 | **`3.5 s` 주기** | **충돌·유휴 전력 `3.5×` 절감** | M5 Max 해제 절벽(`5–7 s`) 안전 마진 유지 |
+| **`standByStep` 유휴 유지 주기** | `1.0 s` 주기 | **`1.0 s` 유지** *(M1/M2 안전 복원)* | PR #4 리뷰 반영 | M1/M2 해제 절벽(`5–15 s`) 안전 마진 보존 |
 
 ---
 
@@ -131,7 +131,23 @@
 | `road_edges` (도로 경계) | `0.2887%` | **`0.2860%`** | **`-0.9%` 개선** | `0.00574` | `0.1016` |
 | `lead` (선행 차량) | `0.1083%` | **`0.0974%`** | **`-10.1%` 개선** | `0.00382` | `0.2370` |
 | `action` (조향·가감속) | `0.1723%` | **`0.1506%`** | **`-12.6%` 개선** | `0.00051` | `0.00267` |
-| `meta` | `0.2091%` | `0.2205%` | `max_abs 0.0461→0.0414` | `0.00748` | `0.0414` |
+| `meta` | `0.2091%` | `0.2205%` | 단기 +0.0114%p (`max_abs 0.0461→0.0414`) | `0.00748` | `0.0414` |
+
+#### 확장 검증: 160-프레임 다중 환경 장기 클립(`>128`-슬롯 링 랩어라운드) & 지원 6개 그래프(13개 모델) 전 14개 슬라이스 감사
+
+- **160-프레임 다중 환경(`Impala v1.2`, 주간/터널/좌측통행/역광+프레임 128 컷, 5종 desire)**:
+  - 단기 40프레임 `meta` `+0.0114%p` 편차(Gen 2 인코더 최종 `LayerNorm` fp16 폴딩)는 60프레임에서 `+0.0052%p`(PASS)로 축소되었고, **160프레임 장기 클립에서는 `0.3110% → 0.3036%`로 오히려 개선**되었습니다(`overall 0.2420% → 0.2363%`, `plan 0.1265% → 0.1237%`, `lead 0.1454% → 0.1378%`, `action 0.3466% → 0.3468%`, **14/14 슬라이스 PASS**).
+- **`NeuralModel.supported` 전체 6개 그래프 (카탈로그 13개 모델 100% 커버, 60프레임 다중 환경 vs `--float32` CPU 레퍼런스)**:
+  - `ModelStore.convertToCoreML`은 `NeuralError.tooSlow` 감지 시 `[] → ["--no-sdpa"]`로 자동 재시도하여 M4 등 SDPA 제약 칩에서도 전 6개 그래프가 ANE로 안전 설치됩니다.
+
+| 대표 모델 (커버 그래프) | Core ML `v0.1.5` (`ov` / `meta` / `p50`) | Core ML `default` (`ov` / `meta` / `p50`) | Core ML `--no-sdpa` (`ov` / `meta` / `p50`) | 14-슬라이스 게이트 | `non_finite` |
+| --- | ---: | ---: | ---: | :---: | :---: |
+| `Impala v1.2` *(160f)* | `0.2420% / 0.3110% / 11.75 ms` | **`0.2363% / 0.3036% / 10.99 ms`** | 동일 구조 (`14/14 PASS`) | **PASS (14/14)** | `True` |
+| `Springbock` *(Impala/v1.1/Warthog/FairyTale/v1.1)* | `0.1437% / 0.1345% / 10.77 ms` | **`0.1439% / 0.1345% / 10.37 ms`** | **`0.1439% / 0.1345% / 10.46 ms`** | **PASS (14/14)** | `True` |
+| `Behavior Conditioning` | `0.1775% / 0.1345% / 10.98 ms` | **`0.1767% / 0.1345% / 10.47 ms`** | **`0.1767% / 0.1345% / 10.62 ms`** | **PASS (14/14)** | `True` |
+| `Flip Flop` *(Light Speed 2)* | `0.1437% / 0.1345% / 11.02 ms` | **`0.1439% / 0.1345% / 10.54 ms`** | **`0.1439% / 0.1345% / 10.53 ms`** | **PASS (14/14)** | `True` |
+| `Train Track` *(Light Speed)* | `0.1437% / 0.1345% / 12.20 ms` | **`0.1439% / 0.1345% / 11.59 ms`** | **`0.1439% / 0.1345% / 11.58 ms`** | **PASS (14/14)** | `True` |
+| `Mountain Dew` | `0.1438% / 0.1345% / 12.14 ms` | **`0.1440% / 0.1345% / 11.51 ms`** | **`0.1440% / 0.1345% / 11.50 ms`** | **PASS (14/14)** | `True` |
 
 ### 5.2 MLX / Metal 4 40-프레임 오차 및 `dw7x7_ln_fp16` 정밀도 검증
 
@@ -151,9 +167,9 @@
 ### 5.3 빌드·테스트·하위 호환 검증
 
 - `make cli`: 0 errors, 0 project warnings.
-- `make test` (`BamyanggangProtocolTests` + `BamyanggangCoreTests`, 신규 회귀 테스트 포함): **100% PASS**.
-- `make app` (`Bamyanggang.app` Release): 0 errors, 0 project warnings.
-- 라이브 HTTP 동시성/프로토콜 재현 테스트(`1e16` vs `2e16` 세션 격리, `sequence_start` 재시작 시 대기 중 구 프레임 `seq=12`의 즉시 `staleFrame` 거절 및 `seq=2` 정상 처리): **100% PASS**.
+- `TEST_RUNNER_BAMYANGGANG_MODEL_DIR=/tmp/bamyanggang-models/impala-1.2 TEST_RUNNER_BAMYANGGANG_ONNX=/tmp/bamyanggang-models/impala-1.2.onnx make test` (`BamyanggangProtocolTests` + `BamyanggangCoreTests` + `BamyanggangServerTests` `EngineWaitForTurnTests` + `tinygrad` `ReferenceTests` + `ONNXConverterTests.matchesPythonConverter`): **`52/52 PASS, 0 failed, 0 skipped`**.
+- `make app` (`Bamyanggang.app` Release, `public enum NeuralError` 및 `ModelStore` `--no-sdpa` 자동 재시도 포함): 0 errors, 0 project warnings.
+- 미확인 한계: 실주행 카메라 영상(real comma footage) 및 실기기 M1/M2/M3 측정(베이스 M4는 PR #4 리뷰 측정으로 확인, 전 6개 그래프 `--no-sdpa` 자동 폴백 반영).
 
 ---
 

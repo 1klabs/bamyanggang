@@ -54,8 +54,8 @@ enum CoreMLTools {
   }
 
   /// An fp16 model folder to a Core ML package.
-  static func convert(_ model: URL, to package: URL) async throws {
-    try await run(python, ["-IB", scripts.appending(path: "convert.py").path, model.path, package.path])
+  static func convert(_ model: URL, to package: URL, extraFlags: [String] = []) async throws {
+    try await run(python, ["-IB", scripts.appending(path: "convert.py").path, model.path, package.path] + extraFlags)
   }
 
   /// Runs a tool to its end, or until the task is cancelled. Its last words are the error.

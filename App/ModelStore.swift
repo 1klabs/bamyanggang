@@ -286,22 +286,35 @@ final class ModelStore {
       await report(.installingTools)
       try await CoreMLTools.install()
     }
-    await report(.convertingToCoreML)
-    try? fm.removeItem(at: partial)
-    try fm.createDirectory(at: partial, withIntermediateDirectories: true)
-    defer { try? fm.removeItem(at: partial) }  // moved away by then if all went well
-    let package = partial.appending(path: "neural.mlpackage")
-    try await CoreMLTools.convert(original, to: package)
-    let compiled = try await MLModel.compileModel(at: package)
-    defer { try? fm.removeItem(at: compiled) }
-    try fm.removeItem(at: package)
-    try fm.moveItem(at: compiled, to: NeuralModel.file(in: partial))
-    try fm.copyItem(at: original.appending(path: "graph.json"), to: partial.appending(path: "graph.json"))
-    try Task.checkCancellation()
-    await report(.preparing)
-    try NeuralModel.check(partial)
-    try Task.checkCancellation()
-    try fm.moveItem(at: partial, to: place)
+    // Some chip/model combinations (e.g. base M4 + non-Impala graphs with SDPA) silently fall back to CPU (`NeuralError.tooSlow`).
+    // Retry with progressively more conservative converter flags before giving up.
+    let flagSets: [[String]] = [[], ["--no-sdpa"]]
+    for (attempt, flags) in flagSets.enumerated() {
+      await report(.convertingToCoreML)
+      try? fm.removeItem(at: partial)
+      try fm.createDirectory(at: partial, withIntermediateDirectories: true)
+      do {
+        let package = partial.appending(path: "neural.mlpackage")
+        try await CoreMLTools.convert(original, to: package, extraFlags: flags)
+        let compiled = try await MLModel.compileModel(at: package)
+        defer { try? fm.removeItem(at: compiled) }
+        try fm.removeItem(at: package)
+        try fm.moveItem(at: compiled, to: NeuralModel.file(in: partial))
+        try fm.copyItem(at: original.appending(path: "graph.json"), to: partial.appending(path: "graph.json"))
+        try Task.checkCancellation()
+        await report(.preparing)
+        try NeuralModel.check(partial)
+        try Task.checkCancellation()
+        try fm.moveItem(at: partial, to: place)
+        return
+      } catch NeuralError.tooSlow where attempt + 1 < flagSets.count {
+        try? fm.removeItem(at: partial)
+        try Task.checkCancellation()
+      } catch {
+        try? fm.removeItem(at: partial)
+        throw error
+      }
+    }
   }
 
   func cancel(_ profile: ModelProfile) { tasks[profile.id]?.cancel() }
