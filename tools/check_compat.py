@@ -271,13 +271,20 @@ def check_static_contracts() -> None:
                 fail("Metal4Executor.swift multi-CB split must use MTLSharedEvent and drain cb0.waitUntilCompleted() on error paths.")
         ok("Metal4Executor.swift gated on GraphExecutor.hasNAX (and multi-CB sync verified)")
 
-    # 8. Built-in ABBA runner self-test (when present)
+    # 8. Built-in ABBA runner & all-slice accuracy gate self-tests (when present)
     abba_tool = ROOT / "tools/bench_abba.py"
     if abba_tool.exists():
         res = subprocess.run([sys.executable, str(abba_tool), "--self-test"], capture_output=True, text=True)
         if res.returncode != 0:
             fail(f"tools/bench_abba.py --self-test failed:\n{res.stderr.strip()}")
         ok("tools/bench_abba.py parser and ABBA statistical self-test passed")
+
+    acc_tool = ROOT / "tools/check_accuracy.py"
+    if acc_tool.exists():
+        res = subprocess.run([sys.executable, str(acc_tool), "--self-test"], capture_output=True, text=True)
+        if res.returncode != 0:
+            fail(f"tools/check_accuracy.py --self-test failed:\n{res.stderr.strip()}")
+        ok("tools/check_accuracy.py all-slice & per-slice regression gate self-test passed")
 
     # 9. Repo hygiene: no tracked weights, mlmodelc/mlpackage bundles, profraw, or .DS_Store
     tracked = subprocess.check_output(["git", "-C", str(ROOT), "ls-files"], text=True).splitlines()

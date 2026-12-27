@@ -9,10 +9,11 @@ This repository (`1klabs/bamyanggang`) serves openpilot's large stateful driving
 SwiftPM's `swift build` cannot compile MLX's Metal shaders; always build and test through `Makefile` / `xcodebuild`:
 
 ```sh
-make check-compat-static   # Stage 0 (<1s, Linux/macOS, PR CI): static M1–M5 / macOS 15 / iOS 18 contracts + convert.py + bench_abba self-test
+make check-compat-static   # Stage 0 (<1s, Linux/macOS, PR CI): static M1–M5 / macOS 15 / iOS 18 contracts + convert.py + bench_abba & check_accuracy self-tests
 make check-compat          # Stage 1 (~1–2s, macOS CPU-only): Stage 0 + offline Metal 3.2 / 4.0 shader compile
 make check-compat-full     # Stage 2 (Apple Silicon full gate): Stage 1 + CLI + Native & Simulated M1–M4 (NO_NAX=1) tests + macOS & iOS apps
-python3 tools/bench_abba.py --preset profile-p50 --base-cmd "..." --cand-cmd "..."  # Stage 3: symmetric A1->B1->B2->A2 ABBA evidence
+python3 tools/check_accuracy.py --graph-json MODEL/graph.json --ref fp32_ref.bin --base base.npy --cand cand.npy --min-frames 140  # Stage 3: all-slice accuracy & per-slice regression gate
+python3 tools/bench_abba.py --preset profile-p50 --base-cmd "..." --cand-cmd "..."  # Stage 4: symmetric A1->B1->B2->A2 ABBA evidence
 ```
 
 Individual build/test targets:
@@ -78,7 +79,10 @@ make mobile                # Release iOS/CarPlay app for iOS Simulator (Bamyangg
 
 ## 4. Driving Safety, Accuracy & Protocol Invariants (Zero Fake Speedups)
 
-- **Accuracy preservation**: Never trade driving accuracy for speed; validate numerical parity against `--float32` CPU reference across multi-frame driving clips before merging GPU, Metal, or Core ML optimizations.
+- **All-slice & long-horizon accuracy preservation (`tools/check_accuracy.py`)**:
+  - Never trade driving accuracy for speed, and NEVER report `overall` error alone to hide a per-slice regression (e.g., `meta`, `action`, `pose`, `desire_pred`, `lane_lines_prob`, `lead_prob`, or `hidden_state`).
+  - Always evaluate EVERY slice in `graph.json` (`metadata.output_slices`) against `--float32` CPU reference using `python3 tools/check_accuracy.py` (default caps: `overall <= +0.005%p`, every individual active slice `<= +0.010%p`).
+  - Prefer long sequences (`--min-frames 140+`) that wrap past the 128-slot feature history ring (`state_feat_q`) and check early-vs-late quarter drift alongside multi-graph coverage (`NeuralModel.supported`) for Core ML MIL / quantization changes.
 - **M5 TF32 precision parity**: Keep `MLX_ENABLE_TF32=0` defaulted across `Makefile` (`TEST_RUNNER_MLX_ENABLE_TF32=0`), `Sources/bamyanggang/Bamyanggang.swift`, and `App/BamyanggangApp.swift` so M5 NAX `float32` ops match M1–M4 precision across tests and shipped binaries.
 - **Non-finite & overflow safety**:
   - Compile custom Metal libraries with `.safe` math mode (`-fno-fast-math`), avoiding fast-math shortcuts that hide `NaN` or `Inf`.
