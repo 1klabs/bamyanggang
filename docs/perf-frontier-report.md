@@ -72,7 +72,7 @@
 | **Gen 1** | **L1** | `ddf27cd` | OIP 제로카피 `Data` 슬라이스, `JSONSerialization` 헤더 고속 경로, 단일 액터 홉 `inferEncoded` (`3 → 1`), O(1) `latencyRing`, `CheckedContinuation` 이벤트 구동 `waitForTurn`, `MLPredictionOptions.outputBackings`, SIMD `UInt8 → Float16` 이중 기록, `Float16` 비트마스크 유한성 스캔, O(1) `desire` 링버퍼, Lock-free `Atomic<UInt8>` `Companion`, 사전할당 `BigStack.Worker` 세마포어, 단일 홉 `pollStatus()` |
 | **Gen 2** | **L2** | `12973e8` | Core ML MIL **11→2 세그먼트 통합**(호스트 `input_norm` fp16 LUT, 인코더 최종 norm ANE fp16 폴딩, 4D QKV post-LN, 지연·융합 fp32 헤드, 분리 출력 `sent_outputs [1,2068] fp32` + `hidden_state [1,16384] fp16` 및 v0.1.5 단일 출력 하위 호환) |
 | **Gen 3.2** | **L2** | `a4c8440` | MLX NAX 정적 `M` 추론 및 사전 패킹 NN `[splits, K/splits, N]` (`splits=4` on M5 Max), `findBiasedMatMuls` (`addMM` 에필로그 융합), `Gemm → addMM`, `Div(const) → Mul(1/const)`, 컴파일 그래프 내부 `stepSent` (`sentRanges` 슬라이스 + `isFinite().all()` GPU 판정으로 readback `9×` 축소) |
-| **Gen 4** | **L3/L4/L5** | `f26bf53`, `5c536ee`, `0810b8c`, `b38241d` | **L3**: `CVPixelBuffer` 기반 64B-정렬 `IOSurface` `MLMultiArray` 입출력 백킹(`conditionRowStride = 224` 패딩 대응 `conditionIsUsable`), `MLOptimizationHints(.infrequent, .fastPrediction)`, 16-wide 언롤 LUT. **L4**: NIO `.noCopy` 요청 바디, `ByteBufferAllocator` 재사용, CLI `.high` 우선순위 통일, `standByStep 1.0 s → 3.5 s`. **L5**: 최종 정책 블록 Single-Query(`-2.24 GFLOP/frame`, 78% 절감), Packed QKV 분할(`-28` 전치), Factored Conditioning(`-116.6 MFLOP`), 비마스크 블록 전용 SDPA(`NK-7` 회피) |
+| **Gen 4** | **L3/L4/L5** | `f26bf53`, `5c536ee`, `0810b8c`, `b38241d` | **L3**: `CVPixelBuffer` 기반 64B-정렬 `IOSurface` `MLMultiArray` 입출력 백킹(`conditionRowStride = 224` 패딩 대응 `conditionIsUsable`), `MLOptimizationHints(.infrequent, .fastPrediction)`, 16-wide 언롤 LUT. **L4**: NIO `.noCopy` 요청 바디, `ByteBufferAllocator` 재사용, CLI `.high` 우선순위 통일, `standByStep 1.0 s → 3.5 s`(이후 리뷰에서 `1.0 s`로 복원). **L5**: 최종 정책 블록 Single-Query(`-2.24 GFLOP/frame`, 78% 절감), Packed QKV 분할(`-28` 전치), Factored Conditioning(`-116.6 MFLOP`), 비마스크 블록 전용 SDPA(`NK-7` 회피) |
 | **Gen 5/6** | **L2/L5** | `2d5017d`, `3c68432`, `70a7069`, `a50e1d9` | **Metal 4 커널**: `36× dw7x7_ln_fp16` (`DWConv7x7 + Bias + LayerNorm`, fp32 내부 누적, `[49, C]` 병합 가중치, Stage 3 `H=4→8` 패딩 낭비 제거), `30× split_sum_residual_fp16` (ConvNeXt split-K + fp32 `gamma` + 잔차, 0.500 ulp), `20× split_sum_bias_residual_fp16` (정책 트랜스포머 split-K + 바이어스 + 잔차), `14×` 4D QKV, `2×` 멀티-Gemm 헤드 융합. **L5 MLX 그래프 절감**: `3×` Single-Query + `2×` Factored Conditioning |
 | **Hardening** | **Review** | `5a3e976` | 3패밀리 적대적 리뷰 전수 반영(대형/지수 표기 `sequence_id` 및 `shape` 디코딩, `Engine` 재시작 세대 추적으로 대기 프레임 침투 차단, `GraphExecutor` 공유 `Add` 충돌·`N>=8`·`stream: .gpu`·fp16 전용 split-pack·비-NAX `featureWidths`, CLI/App `MLX_ENABLE_TF32=0` 일치, `convert.py` `enc_norm_info` `ln_beta` 폴딩 및 가드 보강, 회귀 테스트 4건 추가) |
 
@@ -108,9 +108,9 @@
 
 | 유휴 간격 | 재개 첫 프레임 지연 | 해석 |
 | ---: | ---: | --- |
-| `1.0 s` | `11.51 ms` | 상주 유지 (기존 기본값, 프레임 충돌 `1/35`) |
+| `1.0 s` | `11.51 ms` | 상주 유지 (**최종 채택**, 프레임 충돌 `1/35`) |
 | `2.0 s` | `11.69 ms` | 상주 유지 |
-| **`3.5 s`** | **`11.58 ms`** | **상주 유지 + 충돌률·유휴 전력 `3.5×` 절감 (최종 채택)** |
+| `3.5 s` | `11.58 ms` | 상주 유지 + 충돌률·유휴 전력 `3.5×` 절감 (M1/M2에서 미측정이라 미채택) |
 | `5.0 s` | `12.00 ms` | 경계 구간 시작 |
 | `7.0 s` | `25.70 ms` | **해제 절벽 진입 (`+14 ms` 콜드 스파이크)** |
 | `10.0 s` | `25.54 ms` | 해제 상태 유지 |
