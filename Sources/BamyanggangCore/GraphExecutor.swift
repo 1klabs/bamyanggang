@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import MLX
 
 public enum GraphError: Error, CustomStringConvertible {
@@ -414,13 +415,16 @@ public final class GraphExecutor {
     }
   }
 
-  /// Whether MLX runs matmuls on the GPU's matrix units (NAX: Apple GPU family 17+, e.g. M5, on
-  /// macOS 26.2+), mirroring mlx's `is_nax_available`.
+  /// Whether the host GPU supports Apple GPU Family 10 (NAX matrix units) and Metal 4 at runtime
+  /// (macOS 26.2+), without hardcoding chip or architecture strings.
+  /// Set `BAMYANGGANG_NO_NAX=1` to force the portable M1-M4 non-NAX path for compatibility testing.
   static let hasNAX: Bool = {
-    guard #available(macOS 26.2, *) else { return false }
-    let arch = GPU.deviceInfo().architecture  // e.g. "applegpu_g17g"
-    guard let gen = Int(arch.drop { !$0.isNumber }.prefix { $0.isNumber }), let kind = arch.last else { return false }
-    return gen >= (kind == "p" ? 18 : 17)
+    if ProcessInfo.processInfo.environment["BAMYANGGANG_NO_NAX"] == "1" { return false }
+    guard #available(macOS 26.2, *),
+          let device = MTLCreateSystemDefaultDevice(),
+          let apple10 = MTLGPUFamily(rawValue: 1010),
+          let metal4 = MTLGPUFamily(rawValue: 5002) else { return false }
+    return device.supportsFamily(apple10) && device.supportsFamily(metal4)
   }()
 
   /// `a @ b` for a 2D weight `b`. MLX sends a matmul with few output tiles and a long K to its SIMD

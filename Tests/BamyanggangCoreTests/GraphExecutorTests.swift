@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import MLX
 import Testing
 @testable import BamyanggangCore
@@ -54,4 +55,32 @@ private func run(_ nodes: String, inputs: [String: MLXArray], weights: [String: 
 @Test(arguments: [(128, 512, 256), (3, 32, 16)]) func transposedMatMul(m: Int, k: Int, n: Int) {
   let a = MLXRandom.normal([1, m, k]), w = MLXRandom.normal([k, n]) * 0.1
   #expect(close(GraphExecutor.matmulTransposed(a, contiguous(w.T)), matmul(a, w)))
+}
+
+@Test func naxCapabilityMatchesRuntimeAndOverride() {
+  if ProcessInfo.processInfo.environment["BAMYANGGANG_NO_NAX"] == "1" {
+    #expect(!GraphExecutor.hasNAX)
+    return
+  }
+  var expected = false
+  if #available(macOS 26.2, *),
+     let device = MTLCreateSystemDefaultDevice(),
+     let apple10 = MTLGPUFamily(rawValue: 1010),
+     let metal4 = MTLGPUFamily(rawValue: 5002) {
+    expected = device.supportsFamily(apple10) && device.supportsFamily(metal4)
+  }
+  #expect(GraphExecutor.hasNAX == expected)
+}
+
+@Test(arguments: [(128, 512, 256), (3, 32, 16)]) func naxMatMul(m: Int, k: Int, n: Int) {
+  let a = MLXRandom.normal([1, m, k]), w = MLXRandom.normal([k, n]) * 0.1
+  #expect(close(GraphExecutor.matmulNAX(a, w), matmul(a, w)))
+}
+
+@Test func graphMatMulMatchesReference() throws {
+  let a = MLXRandom.normal([1, 128, 512]), w = MLXRandom.normal([512, 256]) * 0.1
+  let y = try run(#"""
+    {"op":"MatMul","domain":"","name":"mm","inputs":["a","w"],"outputs":["y"],"attrs":{}}
+    """#, inputs: ["a": a], weights: ["w": w])
+  #expect(close(y, matmul(a, w)))
 }
