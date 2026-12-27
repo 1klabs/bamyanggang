@@ -277,6 +277,9 @@ def evaluate_accuracy(
 
     slices = sent_slices if cand_cols == sent_dim else full_slices
     rows = min(cand_rows, ref_rows)
+    failures: list[str] = []
+    if cand_rows != ref_rows:
+        failures.append(f"candidate has {cand_rows} frames, reference has {ref_rows}")
 
     base_mat = None
     if base_path is not None:
@@ -286,10 +289,18 @@ def evaluate_accuracy(
             b_cols = sent_dim
         if b_cols != cand_cols:
             raise ValueError(f"Dimension mismatch: baseline has {b_cols} cols, candidate has {cand_cols} cols")
+        if b_rows != ref_rows:
+            failures.append(f"baseline has {b_rows} frames, reference has {ref_rows}")
         rows = min(rows, b_rows)
         base_mat = b_mat
 
-    failures: list[str] = []
+    if rows == 0:
+        raise ValueError("no frames to compare")
+    # NaN is never above a limit, so without this every comparison with it would pass
+    for label, mat in (("reference", ref_mat), ("baseline", base_mat)):
+        if mat is not None and not (bool(np.isfinite(mat[:rows]).all()) if np is not None
+                                    else all(map(math.isfinite, mat[:rows * cand_cols]))):
+            failures.append(f"{label} outputs contain NaN or Inf")
     if rows < min_frames:
         failures.append(f"frame count {rows} < --min-frames {min_frames}")
 
@@ -486,6 +497,15 @@ def run_self_test() -> int:
         rep_nan = evaluate_accuracy(gpath, ref_bin, nan_npy, base_npy)
         assert not rep_nan["passed"] and not rep_nan["slices"]["meta"]["cand"]["finite"]
 
+        # NaN in the reference or the baseline, and a run that stopped early, MUST FAIL!
+        nan_ref = t / "nan_ref.npy"
+        _write_npy_stdlib(nan_ref, rows, 18, [float("nan") if i == 40 else v for i, v in enumerate(ref_full)])
+        assert not evaluate_accuracy(gpath, nan_ref, clean_npy, base_npy)["passed"]
+        assert not evaluate_accuracy(gpath, ref_bin, clean_npy, nan_npy)["passed"]
+        short_npy = t / "short.npy"
+        _write_npy_stdlib(short_npy, 2, 14, cand_clean[:2 * 14])
+        assert not evaluate_accuracy(gpath, ref_bin, short_npy, base_npy)["passed"]
+
         # 4) Full 18-col evaluation MUST include hidden_state!
         full_cand = t / "full_cand.npy"
         _write_npy_stdlib(full_cand, rows, 18, [v * 1.0010 for v in ref_full])
@@ -503,7 +523,8 @@ def main() -> int:
     parser.add_argument("--base", type=Path, default=None, help="Optional baseline outputs (.npy or .bin) for regression check")
     parser.add_argument("--cand-label", default="Candidate", help="Display label for candidate")
     parser.add_argument("--base-label", default="Baseline", help="Display label for baseline")
-    parser.add_argument("--min-frames", type=int, default=1, help="Minimum required evaluated frames (default: 1)")
+    parser.add_argument("--min-frames", type=int, default=140,
+                        help="Minimum required evaluated frames (default: 140, more than the 128 the model remembers)")
     parser.add_argument("--max-overall-bump-pp", type=float, default=0.005,
                         help="Max allowed overall rel_pct increase over baseline in percentage points (default: 0.005)")
     parser.add_argument("--max-slice-bump-pp", type=float, default=0.010,
@@ -518,6 +539,8 @@ def main() -> int:
 
     if not (args.graph_json and args.ref and args.cand):
         parser.error("Specify --graph-json, --ref, and --cand (or --self-test).")
+    if args.base is None and args.max_overall_rel is None and args.max_slice_rel is None:
+        parser.error("Nothing to judge the candidate by: specify --base, --max-overall-rel or --max-slice-rel.")
 
     report = evaluate_accuracy(
         graph_json=args.graph_json,

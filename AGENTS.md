@@ -1,100 +1,139 @@
-# AGENTS.md — Bamyanggang Engineering & M1–M5 Compatibility Constitution
+# AGENTS.md
 
-This repository (`1klabs/bamyanggang`) serves openpilot's large stateful driving models over KServe v2 / Open Inference Protocol (OIP) across **Apple Silicon M1 through M5+** and **macOS 15 through macOS 27+**, alongside the iOS/CarPlay companion app (`BamyanggangMobile`, iOS 18+). Every optimization MUST preserve broad M1–M5 compatibility, driving accuracy, and safety contracts.
+Bamyanggang runs openpilot's big driving model on a Mac and answers a comma over the network. A car is steered with what it answers.
 
----
+- Wrong or late output is worse than no output.
+- It has to work on M1 to M5 with macOS 15 or later, and the iPhone app on iOS 18 or later.
+- When this file and the source disagree, the source comes first. Fix this file in the same change.
 
-## 1. End-to-End Verification & Harness Flow
+## Where things are
 
-SwiftPM's `swift build` cannot compile MLX's Metal shaders; always build and test through `Makefile` / `xcodebuild`:
+| Folder | What it is | May import |
+| --- | --- | --- |
+| `Sources/BamyanggangCore` | Loads and runs the models: MLX on the GPU, Core ML on the Neural Engine | MLX, Metal, Core ML |
+| `Sources/BamyanggangServer` | HTTP server, sessions, frame order, temperatures | Core, Protocol |
+| `Sources/BamyanggangProtocol` | Messages, shared with the iPhone app | No MLX, Metal, Core ML or AppKit |
+| `Sources/bamyanggang` | Command line tool | |
+| `App` | Mac app | |
+| `Mobile` | iPhone and CarPlay dashboard | No MLX, Metal, Core ML or AppKit |
+| `tools` | Model conversion, checks, measurements | |
 
-```sh
-make check-compat-static   # Stage 0 (<1s, Linux/macOS, PR CI): static M1–M5 / macOS 15 / iOS 18 contracts + convert.py + bench_abba & check_accuracy self-tests
-make check-compat          # Stage 1 (~1–2s, macOS CPU-only): Stage 0 + offline Metal 3.2 / 4.0 shader compile
-make check-compat-full     # Stage 2 (Apple Silicon full gate): Stage 1 + CLI + Native & Simulated M1–M4 (NO_NAX=1) tests + macOS & iOS apps
-python3 tools/check_accuracy.py --graph-json MODEL/graph.json --ref fp32_ref.bin --base base.npy --cand cand.npy --min-frames 140  # Stage 3: all-slice accuracy & per-slice regression gate
-python3 tools/bench_abba.py --preset profile-p50 --base-cmd "..." --cand-cmd "..."  # Stage 4: symmetric A1->B1->B2->A2 ABBA evidence
-```
+`project.yml` makes `Bamyanggang.xcodeproj`. Change `project.yml`, never the project itself.
 
-Individual build/test targets:
+## Build and check
 
-```sh
-make cli                   # Release CLI (.build/xcode-pkg/Build/Products/Release/bamyanggang)
-make test                  # Full SwiftPM test suite (sets TEST_RUNNER_MLX_ENABLE_TF32=0)
-make app                   # Release macOS app (Bamyanggang.app via xcodegen + xcodebuild)
-make mobile                # Release iOS/CarPlay app for iOS Simulator (BamyanggangMobile)
-```
+`swift build` can't compile MLX's shaders. Use `make`.
 
-- Pass `TEST_RUNNER_BAMYANGGANG_MODEL_DIR=/path/to/model` with `make test` or `make check-compat-full` when running optional real-model integration tests.
-- `project.yml` is the source of truth for `Bamyanggang.xcodeproj`. If `make app` or `make mobile` (`xcodegen generate`) modifies `Bamyanggang.xcodeproj/project.pbxproj` without a `project.yml` change, restore it with `git checkout -- Bamyanggang.xcodeproj/project.pbxproj` (`tools/check_compat.py` automates this).
-- **0 errors and 0 project warnings** are strictly enforced across `Sources/`, `App/`, `Mobile/`, and `Tests/` by `tools/check_compat.py` locally (`make check-compat-full`). `.github/workflows/ci.yml` runs `python3 tools/check_compat.py --static-only` on GitHub-hosted `ubuntu-latest` (~5s, zero macOS or self-hosted runner required).
-- Test runs verified through `tools/check_compat.py` inspect `.xcresult` summaries via `xcrun xcresulttool` and fail on zero executed tests (`passedTests == 0`), preventing silent filter/scheme misconfigurations.
+| Command | What it does |
+| --- | --- |
+| `make cli`, `make app`, `make mobile` | Build the command line tool, the Mac app, the iPhone app for the simulator |
+| `make test` | All tests |
+| `make check-compat-static` | Rules that can be read from the source. Runs on every pull request |
+| `make check-compat` | The same, and compiles our Metal kernels as Metal 3.2 |
+| `make check-compat-full` | The same, all builds, and the tests twice: as usual, and with our M5 code off |
 
----
+Before a pull request:
 
-## 2. M1–M5, macOS 15–27 & iOS 18 Compatibility Matrix
+- Any change: `make check-compat`.
+- Swift code: `make check-compat-full`, with no warnings from our code.
+- Anything that can change the model's output: also the accuracy check below.
+- Say in the pull request which chips you ran it on, and what you did not test.
 
-| Tier | Silicon / OS | `GraphExecutor.hasNAX` | GPU Execution Path | Core ML / ANE Path |
-| --- | --- | :---: | --- | --- |
-| **Portable (M1–M4 / macOS 15+)** | Apple GPU Family 7–9, Metal 3 | `false` | `GraphExecutor` (MLX + transposed matmul weight prep `matmulTransposed` + portable Metal 3 kernels only) | `NeuralModel` (`NeuralError.tooSlow` CPU-fallback guard, `standByStep <= 1.0 s`, `ct.target.macOS15`, opt-out MIL flags) |
-| **NAX / Metal 4 (M5+ / macOS 26.2+)** | Apple GPU Family 10 (NAX), Metal 4 | `true` | `GraphExecutor` (`matmulNAX` + optional `hasNAX`-gated Metal 4 / MPP kernels or direct Metal 4 executors) | Same `NeuralModel` + multi-chip safe Core ML conversion |
-| **iOS / CarPlay (`BamyanggangMobile`)** | iOS 18+ | N/A | `BamyanggangProtocol` only (zero `MLX`, `Metal`, `CoreML`, or `AppKit` imports) | N/A |
+Tests that need a model are skipped unless `TEST_RUNNER_BAMYANGGANG_MODEL_DIR` is the folder of a converted one.
 
-### Runtime Simulation Override (for M1–M5 Harness Testing on M5+ Hosts)
-- `BAMYANGGANG_NO_NAX=1`: Forces `GraphExecutor.hasNAX = false` at runtime, exercising the full M1–M4 non-NAX GPU path (`prepareMatMulWeights` transposed weights, `matmulTransposed`, portable Metal 3 kernels only, and any Metal 4 / NAX paths disabled). Pass `TEST_RUNNER_BAMYANGGANG_NO_NAX=1 make test` when running via `xcodebuild`, or use `tools/bench_abba.py --compare-no-nax --cmd "..."` to benchmark both tiers directly.
+## Chips and macOS versions
 
-### Non-Negotiable Compatibility Rules
-1. **Runtime capability queries ONLY — never hardcode chip names**:
-   - Gate Metal 4 / NAX features strictly on runtime `MTLDevice.supportsFamily(MTLGPUFamily(rawValue: 1010)!) && device.supportsFamily(MTLGPUFamily(rawValue: 5002)!)` behind `#available(macOS 26.2, *)` (`GraphExecutor.hasNAX`).
-   - NEVER scrape GPU model/architecture strings (`applegpu_g17g`, `Apple M5`, etc.) to select ISA features.
-   - Use `MTLGPUFamily(rawValue:)` rather than unguarded newer SDK enum cases (`.apple10`, `.metal4`), NEVER raise deployment targets above `macOS 15.0` / `iOS 18.0` in `Package.swift` or `project.yml`, and never break compilation against macOS 15 SDKs.
-2. **Strict Metal 3 vs Metal 4 shader dialect isolation**:
-   - Every custom Metal kernel reachable when `!hasNAX` MUST compile cleanly under `xcrun metal -std=metal3.2 -fno-fast-math -Wall -Wextra -Werror`, MUST NOT reference `<MetalPerformancePrimitives/MetalPerformancePrimitives.h>`, `mpp::`, `matmul2d`, or `cooperative_tensor`, and MUST stay at `<= 256` threads per threadgroup (8 SIMD groups) so M1–M5 occupancy stays healthy.
-   - Metal 4 / MPP kernels MUST only compile or run behind `GraphExecutor.hasNAX`.
-   - Any multi-command-buffer Metal execution path using untracked resources MUST synchronize buffers with `MTLSharedEvent` / `MTLFence` and drain earlier committed command buffers (`waitUntilCompleted()`) on error paths.
-3. **Core ML / ANE multi-chip & multi-graph safety (`tools/coreml/convert.py`, `App/ModelStore.swift`, `NeuralModel.swift`)**:
-   - Keep `opset_version=ct.target.macOS15`, `minimum_deployment_target=ct.target.macOS15`, `condition_limit` metadata, and `--float32` in `tools/coreml/convert.py`.
-   - Every MIL optimization added to `tools/coreml/convert.py` MUST provide an opt-out `--no-<feature>` CLI flag and work safely across all supported openpilot model graphs (not only a single checkpoint).
-   - Keep `NeuralModel.slowestMs` / `NeuralError.tooSlow` detection intact because M1–M4 ANE compilers can silently fall back to CPU (`~200+ ms/frame`) on unsupported graph patterns (e.g., SDPA or fp16 reductions on base M4). Whenever `App/ModelStore.swift` retries on `NeuralError.tooSlow`, declare `NeuralError` `public` in `BamyanggangCore` and check `Task.checkCancellation()` before retrying.
-   - NEVER add Python dependencies to `tools/coreml/convert.py` outside the Python standard library and hash-pinned `tools/coreml/requirements.txt` (in-app venv install enforces `--require-hashes --only-binary :all:`).
-   - Keep `Engine.standByStep <= 1.0 s` so M1/M2 Macs do not hit ANE idle eviction spikes.
-   - Maintain backward compatibility with existing `neural.mlmodelc` packages (single `"outputs"` fp16 tensor and optional creator-defined metadata).
-4. **iOS / CarPlay (`BamyanggangProtocol`) isolation**:
-   - Keep `Sources/BamyanggangProtocol/` and `Mobile/` free of `MLX`, `Metal`, `CoreML`, and `AppKit` imports and dependencies.
+### GPU
 
----
+- Ask what the GPU can do with `MTLDevice.supportsFamily`, as `GraphExecutor.hasNAX` does. Never decide from a chip's name whether a feature is there.
+  The name may only choose between two ways that both work, as `isLargeGPU` does for speed.
+- Write newer GPU families as `MTLGPUFamily(rawValue:)`, so that the macOS 15 SDK still compiles them.
+- A kernel that runs without `hasNAX` has to compile as Metal 3.2, without Metal Performance Primitives.
+- Add every new kernel to `tools/check_compat.py`. The check fails on one it doesn't know.
+- Never turn on fast math. It hides NaN and infinity.
+- Keep `MLX_ENABLE_TF32=0` in the app, the command line tool and the tests. Without it an M5 calculates fp32 less precisely.
 
-## 3. Performance Optimization & Measurement Discipline
+`BAMYANGGANG_NO_NAX=1` turns off **our** M5 code. MLX still uses the M5's matrix units, and the Neural Engine is not affected.
+A pass with it on an M5 is not a test on an M1 to M4.
 
-1. **Profile before editing, measure symmetrically after**:
-   - Base optimizations on real stage/kernel measurements (Roofline bandwidth vs compute vs dispatch/host overhead), never hot-cache microbench guesses.
-   - Validate wins with symmetric paired ABBA (`A1 -> B1 -> B2 -> A2`, via `python3 tools/bench_abba.py`) on an idle, AC-powered Mac under serial hardware exclusivity (never run concurrent GPU/ANE benchmarks or test runs).
-   - Reject noisy results (`noise > 5%` = `INCONCLUSIVE`) and revert any change or refactor that regresses hot-path latency without a verified zero-overhead alternative.
-2. **Verify BOTH hardware tiers**:
-   - Any change touching `GraphExecutor.swift`, `DrivingModel.swift`, `Session.swift`, `NeuralModel.swift`, or Metal kernels MUST pass `make check-compat-full` (Native + Simulated M1–M4 `BAMYANGGANG_NO_NAX=1` tests + CLI + macOS app + iOS app).
-3. **Avoid known Apple Silicon ANE / GPU traps**:
-   - On Core ML / ANE, verify both segment placement (`MLComputePlan`) and multi-frame driving accuracy against `--float32` CPU reference — aggressive NCHW `layer_norm(axes=[1])`, dynamic-mask SDPA, or unvalidated weight quantization can either fracture the plan onto CPU or violate driving accuracy.
+### Neural Engine
 
----
+- What it accepts depends on the model and on the chip. What runs on an M5 may not run on an M4.
+- Core ML doesn't say when it refuses a model: it runs it on the CPU, at about 200 ms a frame. `NeuralModel.check` finds that out. Keep it.
+- An optimization in `tools/coreml/convert.py` needs a `--no-…` option. If a chip may refuse it, `ModelStore.convertToCoreML` has to try again without it.
+- Try such a change on all graphs in `NeuralModel.supported`, not on one.
+- Models that people have already converted have to keep working.
+- `convert.py` may only import Python's standard library and what `tools/coreml/requirements.txt` pins.
+- `Engine.standByStep` stays at 1 s or less. macOS unloads an idle model, and the first frame of a drive would be late.
 
-## 4. Driving Safety, Accuracy & Protocol Invariants (Zero Fake Speedups)
+## Accuracy and safety
 
-- **All-slice & long-horizon accuracy preservation (`tools/check_accuracy.py`)**:
-  - Never trade driving accuracy for speed, and NEVER report `overall` error alone to hide a per-slice regression (e.g., `meta`, `action`, `pose`, `desire_pred`, `lane_lines_prob`, `lead_prob`, or `hidden_state`).
-  - Always evaluate EVERY slice in `graph.json` (`metadata.output_slices`) against `--float32` CPU reference using `python3 tools/check_accuracy.py` (default caps: `overall <= +0.005%p`, every individual active slice `<= +0.010%p`).
-  - Prefer long sequences (`--min-frames 140+`) that wrap past the 128-slot feature history ring (`state_feat_q`) and check early-vs-late quarter drift alongside multi-graph coverage (`NeuralModel.supported`) for Core ML MIL / quantization changes.
-- **M5 TF32 precision parity**: Keep `MLX_ENABLE_TF32=0` defaulted across `Makefile` (`TEST_RUNNER_MLX_ENABLE_TF32=0`), `Sources/bamyanggang/Bamyanggang.swift`, and `App/BamyanggangApp.swift` so M5 NAX `float32` ops match M1–M4 precision across tests and shipped binaries.
-- **Non-finite & overflow safety**:
-  - Compile custom Metal libraries with `.safe` math mode (`-fno-fast-math`), avoiding fast-math shortcuts that hide `NaN` or `Inf`.
-  - Check finiteness over the entire output tensor (including `hidden_state`) before advancing frame/history state; reset the session cleanly on any non-finite output or `conditionLimit` overflow.
-  - Preserve intermediate fp16 overflow (`|p| > 65504`) before fused activations or residual additions so finite operands overflowing an intermediate linear cannot be masked by a negative residual.
-- **KServe v2 OIP & Server concurrency**:
-  - Preserve `/v2`, `/v2/health/{live,ready}`, `/v2/models/{model}[/ready|/infer]`, `binary_tensor_data`, and sequence semantics (`sequence_id`, `sequence_start`, `sequence_end`).
-  - Keep session ordering, cancellation, and eviction handling race-free in `Engine`.
+- Never trade accuracy for speed without saying so.
+- Compare every output slice with the fp32 reference, not only the total. A better total can hide a worse `action`:
 
----
+  ```sh
+  python3 tools/check_accuracy.py --graph-json MODEL/graph.json --ref ref.bin --base before.npy --cand after.npy
+  ```
 
-## 5. Repository Hygiene
+- Use 140 frames or more. The model remembers 128, and mistakes can show up only after that.
+- Check the whole output for NaN and infinity, `hidden_state` too, before it becomes history. If there is one, the session starts over.
+- Frames of one drive run in order. A late frame of an earlier drive must never get into a new one.
+- Requests come from the network. Check sizes and types before using them.
+- The comma's software is updated separately. Don't change what existing requests mean. Announce new abilities in the model's metadata, and leave requests that don't use them as they were.
 
-- NEVER commit model weights or packages (`.onnx`, `.safetensors`, `.mlmodelc`, `.mlpackage`), `.build/`, `*.profraw`, `.DS_Store`, or `/tmp/` logs.
-- Before finalizing any PR, run `make check-compat-full` (and verify clean `git status`).
+## Speed
+
+- Measure before changing anything, and again after, with nothing else running and the Mac plugged in.
+- `python3 tools/bench_abba.py` runs old, new, new, old, so that a Mac getting warmer doesn't favor one of them. Above 5% noise its result says nothing.
+- Give the chip and the macOS version with every number. A number from an M5 Max is not one for an M1.
+
+## Mac, iPhone and CarPlay apps
+
+- Read the current [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) before placing a control. Don't go by memory: it is older than macOS 26 and iOS 26.
+- Look at how Apple's own apps, such as Settings, Mail and Files, do the same thing today.
+- Use SwiftUI's components. Don't draw your own or go to AppKit or UIKit for something SwiftUI has. CarPlay is the exception: it only takes CarPlay's templates.
+- Search for an existing solution before writing a long one.
+- Leave navigation, gestures, windows and notifications as the system has them. If what we want clashes with that, say so and propose another design.
+- For something Apple has no pattern for, use the closest thing in Apple's own apps.
+- What needs a newer system than macOS 15 or iOS 18 goes behind `#available`, with something that works on the older one.
+
+### What the screen shows
+
+- Follow the system's design. Don't invent one.
+- Write only what the person needs to decide or do. Reasons for our design, internals and instructions given to an agent don't belong on the screen.
+  - Bad: "This will send a request to the inference server" under a Start button.
+- Don't put many actions in a row. Group them, and put those for the whole page in a `…` menu, with icons.
+- An action that deletes something or interrupts a drive gets the destructive role, and asks first.
+
+## Languages
+
+The Mac app speaks English and Korean. The code has the English text, and `App/Localizable.xcstrings` the Korean. A text that is a `String` is made with `String(app:)`.
+A new text needs its Korean in the same change.
+
+- **Write what a Korean app would say there**, not a translation of the words. Look at how local apps that do the same thing say it.
+  - "direct" for a connection: `직접 연결`, not `직결`.
+- **Look at where the text is shown before translating it.**
+  - "Auto" in a setting: `자동`, not `자동차`.
+  - "{hostname} asks" over a website's message: `이 사이트의 메시지`, not `사이트가 묻습니다`.
+- **Say what an idiom means.**
+  - "Something went wrong": `오류가 발생했습니다`, not `무언가 잘못되었습니다`. In Japanese, `エラーが発生しました`.
+  - "You're all caught up!": `새로운 알림이 없습니다`, not `모두 따라잡았습니다`.
+- **Keep buttons short.**
+  - "Save Changes": `변경사항 저장`.
+- **Leave technical terms in English unless a local word is in common use.**
+  - Stay: MCP, Core ML, Neural Engine. The states Serving and Idle stay as well.
+  - Common: token `토큰`, host `호스트`, Settings `설정`.
+
+## Docs
+
+- `README.md` and `docs/*.md` are for people: short and plain, only what someone needs to set up and use Bamyanggang. No internals, no list of every edge case, nothing the code already says.
+- Handovers, context for the next session and how a part works go in `docs/ai/`.
+  - Start such a note by saying that it may be out of date and that the source comes first.
+  - Read the source before acting on one.
+  - People review these too: short sentences, headings and lists, no walls of text.
+- Don't advertise. No headings like "How it works" or "Why Bamyanggang?".
+- Add a heading only where the topic changes, and name it after the topic.
+
+## What not to commit
+
+Model files (`.onnx`, `.safetensors`, `.mlmodelc`, `.mlpackage`), `.build/`, `*.profraw`, `.DS_Store`, logs.

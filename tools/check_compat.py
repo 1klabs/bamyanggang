@@ -14,10 +14,10 @@ Modes:
 
   4. Full Apple Silicon local matrix (acquires GPU sequentially via xcodebuild):
      python3 tools/check_compat.py --run-tests --with-app [--with-mobile] [--model-dir /path/to/model]
-     Runs `make cli`, Tier A Native `make test`, Tier B Simulated M1-M4 (`BAMYANGGANG_NO_NAX=1`),
+     Runs `make cli`, Tier A Native `make test`, Tier B with our NAX code off (`BAMYANGGANG_NO_NAX=1`),
      verifies `.xcresult` non-zero pass counts + 0 project compiler warnings, and builds macOS/iOS apps.
 
-  5. GPU-only test matrix (Native + Simulated M1-M4 GPU tests only):
+  5. GPU-only test matrix (Native + our NAX code off GPU tests only):
      python3 tools/check_compat.py --gpu-tests-only [--model-dir /path/to/model]
 """
 from __future__ import annotations
@@ -179,8 +179,8 @@ def check_static_contracts() -> None:
     # 5. M1/M2 ANE idle eviction-safe standByStep
     eng = read("Sources/BamyanggangServer/Engine.swift")
     m = re.search(r"standByStep\s*=\s*Duration\.seconds\(([0-9.]+)\)", eng)
-    if not m or float(m.group(1)) > 1.5:
-        fail("Engine.standByStep must stay <= 1.5s (default 1s) to prevent M1/M2 ANE idle eviction spikes.")
+    if not m or float(m.group(1)) > 1.0:
+        fail("Engine.standByStep must stay <= 1s to prevent M1/M2 ANE idle eviction spikes.")
     ok(f"Engine.standByStep = {m.group(1)}s (M1/M2 ANE eviction-safe)")
 
     # 6. tools/coreml/convert.py stdlib + hash-pinned requirements.txt only, macOS 15 target, & opt-out flags
@@ -251,6 +251,8 @@ def check_static_contracts() -> None:
                 )
 
     for anchor in (
+        "depthwiseNormHeader",
+        "depthwiseNormSource",
         "depthwiseNorm4Source",
         "depthwiseNormPSource",
         "qkvNormHeader",
@@ -338,6 +340,8 @@ kernel void bamyanggang_metal32_smoke(const device half* x [[buffer(0)]], device
 
     # Portable M1-M4 custom kernels in GraphExecutor.swift (auto-checked whenever present on a branch)
     portable_anchors = [
+        ("depthwiseNormHeader", "dw7x7_ln_header"),
+        ("depthwiseNormSource", "dw7x7_ln_fp16"),
         ("depthwiseNorm4Source", "dw7x7_ln_4pix_fp16"),
         ("depthwiseNormPSource", "dw7x7_ln_ppix_fp16"),
         ("qkvNormHeader", "qkv_norm_header"),
@@ -345,6 +349,10 @@ kernel void bamyanggang_metal32_smoke(const device half* x [[buffer(0)]], device
         ("splitResidualSource", "split_sum_residual_fp16"),
         ("splitBiasResidualSource", "split_sum_bias_residual_fp16"),
     ]
+    for path in sorted((ROOT / "Sources/BamyanggangCore").glob("*.swift")):
+        for name in re.findall(r'static (?:let|func) (\w+Source)\b[^\n]*"""', path.read_text(encoding="utf-8")):
+            if name not in {a for a, _ in portable_anchors} | {"naxSource"}:
+                fail(f"{path.relative_to(ROOT)}: kernel `{name}` isn't compiled here; add it to tools/check_compat.py.")
     present_portable = {a: (f"static let {a}" in ge) for a, _ in portable_anchors}
 
     if any(present_portable.values()):
@@ -357,8 +365,26 @@ kernel void bamyanggang_metal32_smoke(const device half* x [[buffer(0)]], device
                         fail(f"Portable M1-M4 kernel `{anchor}` references Metal 4/MPP symbol `{forbidden}`!")
                 extracted[anchor] = body
 
-        parts = ["#include <metal_stdlib>", "using namespace metal;", extracted.get("qkvNormHeader", "")]
+        parts = ["#include <metal_stdlib>", "using namespace metal;", extracted.get("depthwiseNormHeader", ""), extracted.get("qkvNormHeader", "")]
         insts = []
+        if "depthwiseNormSource" in extracted:
+            parts.append(f"""
+template <int H, int W, int C, int LANES>
+[[kernel]] void dw7x7_ln_fp16(
+    const device half* x [[buffer(0)]], const device half* weight [[buffer(1)]],
+    const device half* bias [[buffer(2)]], const device half* norm_weight [[buffer(3)]],
+    const device half* norm_bias [[buffer(4)]], constant float& eps [[buffer(5)]],
+    device half* y [[buffer(6)]],
+    uint3 threadgroup_position_in_grid [[threadgroup_position_in_grid]],
+    uint3 thread_position_in_threadgroup [[thread_position_in_threadgroup]],
+    uint simdgroup_index_in_threadgroup [[simdgroup_index_in_threadgroup]],
+    uint simdgroups_per_threadgroup [[simdgroups_per_threadgroup]]) {{
+{extracted["depthwiseNormSource"]}
+}}""")
+            insts.extend(
+                f'template [[host_name("dw_{c}")]] [[kernel]] decltype(dw7x7_ln_fp16<{h}, {w}, {c}, {n}>) dw7x7_ln_fp16<{h}, {w}, {c}, {n}>;'
+                for h, w, c, n in ((32, 64, 256, 1), (16, 32, 512, 2), (8, 16, 1024, 4), (4, 8, 2048, 4))
+            )
         if "depthwiseNorm4Source" in extracted:
             parts.append(f"""
 template <int H, int W, int C, int TG>
@@ -615,7 +641,7 @@ def run_gpu_test_tiers(model_dir: str | None) -> None:
 
     xcode_pkg_test("make test (Tier A: Native host GPU)", env=base_env)
     xcode_pkg_test(
-        "make test (Tier B: Simulated M1-M4 via BAMYANGGANG_NO_NAX=1)",
+        "make test (Tier B: our NAX code off, BAMYANGGANG_NO_NAX=1)",
         env={**base_env, "TEST_RUNNER_BAMYANGGANG_NO_NAX": "1"},
     )
 
@@ -644,7 +670,7 @@ def run_ci_matrix() -> None:
 
 
 def run_test_matrix(model_dir: str | None, with_app: bool, with_mobile: bool) -> None:
-    print("\n=== 3. Dual-Tier Build & Runtime Test Matrix (Native + Simulated M1-M4) ===")
+    print("\n=== 3. Dual-Tier Build & Runtime Test Matrix (Native + our NAX code off) ===")
     run_step(["make", "cli"], label="make cli (Release)")
     run_gpu_test_tiers(model_dir)
     if with_app:
@@ -662,9 +688,9 @@ def main() -> int:
     parser.add_argument("--ci", action="store_true",
                         help="Run headless macOS CI matrix (cli + build-for-testing + ProtocolTests + app + mobile)")
     parser.add_argument("--run-tests", action="store_true",
-                        help="Run full Apple Silicon matrix (cli + Native & Simulated M1-M4 make test)")
+                        help="Run full Apple Silicon matrix (cli + Native & NAX-code-off make test)")
     parser.add_argument("--gpu-tests-only", action="store_true",
-                        help="Run Native & Simulated M1-M4 GPU test tiers only (skip static/shader/build steps)")
+                        help="Run Native & NAX-code-off GPU test tiers only (skip static/shader/build steps)")
     parser.add_argument(
         "--model-dir",
         default=os.environ.get("TEST_RUNNER_BAMYANGGANG_MODEL_DIR"),
@@ -677,7 +703,7 @@ def main() -> int:
 
     try:
         if args.gpu_tests_only:
-            print("=== GPU Runtime Test Matrix (Native + Simulated M1-M4) ===")
+            print("=== GPU Runtime Test Matrix (Native + our NAX code off) ===")
             run_gpu_test_tiers(args.model_dir)
         elif args.static_only:
             check_static_contracts()

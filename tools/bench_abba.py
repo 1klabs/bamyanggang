@@ -12,7 +12,7 @@ Examples:
     --base-cmd "./base-bamyanggang profile --model /path/to/model --steps 100" \
     --cand-cmd "./cand-bamyanggang profile --model /path/to/model --steps 100"
 
-  # Compare Simulated M1-M4 (BAMYANGGANG_NO_NAX=1) vs Native M5+ on the same binary:
+  # Compare our NAX code off (BAMYANGGANG_NO_NAX=1) with it on, same binary:
   python3 tools/bench_abba.py --preset profile-p50 --compare-no-nax \
     --cmd ".build/xcode-pkg/Build/Products/Release/bamyanggang profile --model /path/to/model --steps 100"
 
@@ -241,7 +241,7 @@ def main() -> int:
     parser.add_argument("--base-name", default="Baseline", help="Display name for A")
     parser.add_argument("--cand-name", default="Candidate", help="Display name for B")
     parser.add_argument("--compare-no-nax", action="store_true",
-                        help="Compare Simulated M1-M4 (BAMYANGGANG_NO_NAX=1) as A vs Native host GPU as B")
+                        help="Compare our NAX code off (BAMYANGGANG_NO_NAX=1) as A vs on as B")
     parser.add_argument("--cmd", help="Single shell command used with --compare-no-nax")
     parser.add_argument("--cycles", type=int, default=1, help="Number of ABBA quartets (default: 1 => A1,B1,B2,A2)")
     parser.add_argument("--cooldown", type=float, default=1.0, help="Cooldown seconds between runs (default: 1.0)")
@@ -274,7 +274,7 @@ def main() -> int:
         base_cmd = args.cmd
         cand_cmd = args.cmd
         base_env = {"BAMYANGGANG_NO_NAX": "1"}
-        base_name = "Simulated M1-M4 (NO_NAX=1)" if args.base_name == "Baseline" else args.base_name
+        base_name = "Our NAX code off (NO_NAX=1)" if args.base_name == "Baseline" else args.base_name
         cand_name = "Native Host GPU" if args.cand_name == "Candidate" else args.cand_name
     else:
         if not args.base_cmd or not args.cand_cmd:

@@ -70,7 +70,7 @@ check-compat-static:
 check-compat:
 	python3 tools/check_compat.py
 
-# Full Apple Silicon M1-M5 matrix: static + shaders + CLI + Native & Simulated M1-M4 tests + macOS app + iOS app
+# Full Apple Silicon M1-M5 matrix: static + shaders + CLI + Native & NAX-code-off tests + macOS app + iOS app
 check-compat-full:
 	python3 tools/check_compat.py --run-tests --with-app --with-mobile
 

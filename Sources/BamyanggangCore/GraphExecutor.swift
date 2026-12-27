@@ -950,7 +950,7 @@ public final class GraphExecutor {
 
   /// Whether the host GPU supports Apple GPU Family 10 (NAX matrix units) and Metal 4 at runtime
   /// (macOS 26.2+), without hardcoding chip or architecture strings.
-  /// Set `BAMYANGGANG_NO_NAX=1` to force the portable M1-M4 non-NAX path for compatibility testing.
+  /// `BAMYANGGANG_NO_NAX=1` turns off our NAX code for tests. MLX itself still uses NAX.
   static let hasNAX: Bool = {
     if ProcessInfo.processInfo.environment["BAMYANGGANG_NO_NAX"] == "1" { return false }
     guard #available(macOS 26.2, *),

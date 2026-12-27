@@ -528,8 +528,7 @@ func factoredPolicyCondition(half: Bool, flatten: Bool) throws {
   try Data(graph.utf8).write(to: dir.appending(path: "graph.json"))
   try save(arrays: ["w": w], url: dir.appending(path: "weights.safetensors"))
   let executor = try GraphExecutor(directory: dir)
-  // M1-M4 (!hasNAX, or BAMYANGGANG_NO_NAX=1) pre-transposes 2D MatMul weights; M5+ (hasNAX) keeps them as-is.
-  #expect(executor.transposed.contains("w") == !GraphExecutor.hasNAX)
+  #expect(executor.transposed.contains("w"))  // with NAX too: only fp16 weights are split for it
   let y = try executor.run(["a": a])["y"]!
   #expect(close(y, matmul(a, w)))
 }
