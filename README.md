@@ -28,6 +28,9 @@ comma (modeld)                                      Mac (Bamyanggang.app)
   camera frames.
 - `GET /v2/models/driving_policy` returns `output_slices` / `model_checkpoint` in
   `parameters` so the device parses outputs with its existing `Parser`.
+- If the model metadata advertises `clear_turn_desire: true`, setting that boolean in a frame's request
+  parameters clears the two turn columns of that sequence's desire history before the new input is appended.
+  This preserves lane-change, image and feature history. Omitting it keeps the usual behavior.
 
 Device side: openpilot branch `feature/gpu-on-lan` (`selfdrive/modeld/gpu_on_lan.py`,
 Settings → lan gpu on both mici and tici UIs).
