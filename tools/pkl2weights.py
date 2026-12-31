@@ -11,6 +11,15 @@ as is; the artifact's own compile-time check (one step's inputs and outputs) bec
 reference.safetensors, so the result is checked like any converted model (swift test).
 
   python3 tools/pkl2weights.py Models/pkl/mdv3.pkl Models/big_driving Models/mountain_dew --name "Mountain Dew Model v3"
+
+When the reference model's own artifact is at hand too (--reference-artifact; sunnypilot compiles the
+models comma publishes as ONNX), the match is by place instead of by value, and exact: the reference
+artifact holds each reference weight byte for byte, so it tells which kernel reads which weight, and
+the same kernel of the target reads the target's. This also holds for a model trained from another
+start (Ass Driving vs Impala v1.2), where values don't correlate.
+
+  python3 tools/pkl2weights.py Models/pkl/adm14.pkl Models/impala-1.2 Models/ass-driving-1.4 \
+    --reference-artifact Models/pkl/impala12.pkl --name "Ass Driving Model v1.4"
 """
 import argparse
 import builtins
@@ -175,25 +184,86 @@ def kernel_neighborhoods(header: dict, depth: int = 3) -> dict[tuple, dict[tuple
   return near
 
 
-def main():
-  p = argparse.ArgumentParser()
-  p.add_argument("artifact", type=Path, help="compiled model (.pkl, SPTGPLN1)")
-  p.add_argument("reference", type=Path, help="converted model of the same architecture (graph.json, weights.safetensors)")
-  p.add_argument("out", type=Path)
-  p.add_argument("--name", help="display name reported to the device")
-  p.add_argument("--min-score", type=float, default=0.5, help="flag matches below this")
-  p.add_argument("--margin", type=float, default=0.1, help="lead over the runner-up that settles a match by value")
-  p.add_argument("--twin", type=float, default=0.02, help="how close another weight's claim on a buffer makes it a twin")
-  args = p.parse_args()
+def weight_reads(header: dict) -> list[list[tuple[int, tuple]]]:
+  """per kernel: (input position, initialized buffer) for every weight it reads"""
+  init = {i: tuple(b["init"]) for i, b in enumerate(header["buffers"]) if "init" in b}
+  return [[(pos, init[c["args"][i]["buffer"]]) for pos, i in enumerate(c["ins"]) if c["args"][i].get("buffer") in init]
+          for c in header["calls"]]
 
-  header, blob, extras = read_artifact(args.artifact)
-  ref = read_safetensors(args.reference / "weights.safetensors")
-  # each distinct initialized buffer once (the artifact shares one copy between buffers)
-  spans = sorted({tuple(b["init"]) for b in header["buffers"] if "init" in b})
-  by_size: dict[int, list[tuple[int, int]]] = {}
-  for s in spans:
-    by_size.setdefault(s[1] - s[0], []).append(s)
 
+def aligned_kernels(ref_header: dict, header: dict) -> dict[int, int]:
+  """reference kernel -> target kernel, over runs of the same programs in the same order"""
+  import difflib
+  a = [(c["name"], tuple(c["global_size"]), tuple(c["local_size"])) for c in ref_header["calls"]]
+  b = [(c["name"], tuple(c["global_size"]), tuple(c["local_size"])) for c in header["calls"]]
+  ra, rb = weight_reads(ref_header), weight_reads(header)
+  sig = lambda reads: tuple(s[1] - s[0] for _, s in reads)  # noqa: E731
+  pairs = {}
+  for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
+    if tag == "equal":
+      pairs.update(zip(range(i1, i2), range(j1, j2)))
+    elif tag == "replace":  # a kernel shaped differently (all tokens instead of the last) reading the same weights
+      js = [j for j in range(j1, j2) if rb[j]]
+      for i in (i for i in range(i1, i2) if ra[i]):
+        if js and sig(ra[i]) == sig(rb[js[0]]):
+          pairs[i] = js.pop(0)
+  return pairs
+
+
+def by_place(header, blob, ref: dict, ref_header, ref_blob):
+  """Each reference weight is found byte for byte in the reference artifact; the kernels that read it
+  there name, at the same argument, the target's buffer. Fails rather than guess."""
+  ref_spans: dict[int, list[tuple]] = {}
+  for s in sorted({tuple(b["init"]) for b in ref_header["buffers"] if "init" in b}):
+    ref_spans.setdefault(s[1] - s[0], []).append(s)
+  ref_reads, reads = weight_reads(ref_header), weight_reads(header)
+  readers: dict[tuple, list[tuple[int, int]]] = {}
+  for k, rs in enumerate(ref_reads):
+    for pos, s in rs:
+      readers.setdefault(s, []).append((k, pos))
+  pairs = aligned_kernels(ref_header, header)
+  print(f"{len(pairs)} of {len(ref_header['calls'])} reference kernels aligned with the target's {len(header['calls'])}")
+
+  weights, report, problems = {}, [], []
+  for name, w in ref.items():
+    layouts = [("as is", w)] + ([("transposed", w.T)] if w.ndim == 2 and min(w.shape) > 1 else [])
+    found = []  # (layout, reference span)
+    for layout, arr in layouts:
+      raw = np.ascontiguousarray(arr).reshape(-1).view(np.uint8)
+      found += [(layout, s) for s in ref_spans.get(raw.size, []) if np.array_equal(ref_blob[s[0]:s[1]], raw)]
+    targets = set()
+    for layout, s in found:
+      for k, pos in readers.get(s, []):
+        if k not in pairs:
+          continue
+        tr = [t for p_, t in reads[pairs[k]] if p_ == pos]
+        if tr and tr[0][1] - tr[0][0] == s[1] - s[0]:
+          targets.add((layout, tr[0]))
+    trained = np.issubdtype(w.dtype, np.floating) and w.size >= 2 and len({float(x) for x in w.reshape(-1)[:64]}) > 1
+    distinct = {bytes(blob[t[0]:t[1]]) for _, t in targets}
+    if len(distinct) == 1:
+      layout, t = next(iter(targets))
+      m = blob[t[0]:t[1]].view(w.dtype)
+      weights[name] = (m.reshape(w.shape[::-1]).T if layout == "transposed" else m.reshape(w.shape)).copy()
+      same = np.array_equal(weights[name], w)
+      report.append((name, f"{layout}, by place" + (" (same as the reference)" if same else ""), 1.0, 1.0, t))
+      continue
+    weights[name] = np.array(w)
+    if not trained:
+      report.append((name, "kept (constant)", 1.0, 0.0, None))
+    elif not targets:
+      report.append((name, "kept (not read by an aligned kernel)", 0.0, 0.0, None))
+      problems.append(f"{name} {list(w.shape)}: no kernel of the target reads it")
+    else:
+      report.append((name, "kept (ambiguous)", 0.0, 0.0, None))
+      problems.append(f"{name} {list(w.shape)}: {len(distinct)} different target buffers")
+  if problems:
+    raise SystemExit("trained weights without a place:\n  " + "\n  ".join(problems))
+  return weights, report
+
+
+def by_value(args, header, blob, ref: dict, by_size: dict, graph: dict):
+  """Each reference weight to the buffer of the same size it correlates with best (see the top)."""
   weights, report, used = {}, [], set()
   # constants (shapes, masks, ...) the architecture fixes: the artifact has them byte for byte
   for name, w in ref.items():
@@ -208,7 +278,6 @@ def main():
   # (margin) is settled, and becomes an anchor. The rest (norm scales that all sit near 1, and
   # policy heads whose on/off copies were still twins in the reference) by where they sit: the
   # anchors around the weight in the ONNX graph should be around its buffer in the kernels.
-  graph = json.loads((args.reference / "graph.json").read_text())
   sims = {}
   for size in sorted({w.nbytes for w in ref.values() if w.dtype == np.float16}):
     names = [n for n, w in ref.items() if w.dtype == np.float16 and w.nbytes == size]
@@ -280,6 +349,40 @@ def main():
     m, shape = blob[s[0]:s[1]].view(np.float16), ref[name].shape
     weights[name] = (m.reshape(shape[::-1]).T if lay else m.reshape(shape)).copy()
     report.append((name, f"{'transposed' if lay else 'as is'}, by {how}", value, margin, s))
+  return weights, report
+
+
+def main():
+  p = argparse.ArgumentParser()
+  p.add_argument("artifact", type=Path, help="compiled model (.pkl, SPTGPLN1)")
+  p.add_argument("reference", type=Path, help="converted model of the same architecture (graph.json, weights.safetensors)")
+  p.add_argument("out", type=Path)
+  p.add_argument("--name", help="display name reported to the device")
+  p.add_argument("--min-score", type=float, default=0.5, help="flag matches below this")
+  p.add_argument("--margin", type=float, default=0.1, help="lead over the runner-up that settles a match by value")
+  p.add_argument("--twin", type=float, default=0.02, help="how close another weight's claim on a buffer makes it a twin")
+  p.add_argument("--reference-artifact", type=Path, help="the reference model's own compiled artifact: match by place, exactly")
+  args = p.parse_args()
+
+  header, blob, extras = read_artifact(args.artifact)
+  ref = read_safetensors(args.reference / "weights.safetensors")
+  # each distinct initialized buffer once (the artifact shares one copy between buffers)
+  spans = sorted({tuple(b["init"]) for b in header["buffers"] if "init" in b})
+  by_size: dict[int, list[tuple[int, int]]] = {}
+  for s in spans:
+    by_size.setdefault(s[1] - s[0], []).append(s)
+
+  graph = json.loads((args.reference / "graph.json").read_text())
+  used_names = {t for n in graph["nodes"] for t in n["inputs"]}
+  dropped = [k for k in ref if k not in used_names]
+  if dropped:
+    print(f"{len(dropped)} weights no node uses are left out: {dropped[:6]}{' ...' if len(dropped) > 6 else ''}")
+  ref = {k: v for k, v in ref.items() if k in used_names}
+  if args.reference_artifact:
+    ref_header, ref_blob, _ = read_artifact(args.reference_artifact)
+    weights, report = by_place(header, blob, ref, ref_header, ref_blob)
+  else:
+    weights, report = by_value(args, header, blob, ref, by_size, graph)
 
   weak = [r for r in report if r[2] < args.min_score]
   close = [r for r in report if r[3] < 0.01 and r[4] is not None and "by" in r[1]]
