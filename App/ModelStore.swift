@@ -4,24 +4,80 @@ import Foundation
 import Observation
 import BamyanggangCore
 
-/// A big model comma published as ONNX (huggingface.co/commaai/openpilot_driving_models). To add one: check it with
-/// tools/make_reference.py and the reference test, then list it here, newest first.
+/// A big model comma published as ONNX (huggingface.co/commaai/openpilot_driving_models), or one sunnypilot published
+/// only compiled whose architecture is that of one of comma's. To add one of comma's: check it with
+/// tools/make_reference.py and the reference test. One of sunnypilot's: with `bamyanggang import`, which checks it
+/// against the artifact's own step. Then list it here, newest first.
 struct CatalogModel: Identifiable, Sendable {
   let id: String
   let name: String
   let released: String
   /// its folder there: the end of the model_checkpoint
   let checkpoint: String
+  /// of the ONNX; of the compiled model for sunnypilot's
   let sha256: String
+  /// everything downloaded to install it
   let bytes: Int64
   /// tools/coreml/convert.py and NeuralModel know its graph
   var worksWithCoreML = false
+  var source = Source.comma
 
-  var url: URL {
-    URL(string: "https://huggingface.co/commaai/openpilot_driving_models/resolve/main/\(checkpoint)/big_driving_supercombo.onnx")!
+  enum Source: Sendable {
+    case comma
+    /// sunnypilot's compiled model, taken apart by `base`, the model of the same architecture, and base's compiled
+    /// model (ArtifactConverter). `bypass` takes the parts base has and this model doesn't out of base's graph.
+    case sunnypilot(artifact: Download, base: CatalogModel.ID, baseArtifact: Download, bypass: [String: String] = [:])
   }
 
+  struct Download: Sendable {
+    let url: URL, sha256: String, bytes: Int64
+  }
+
+  var url: URL {
+    if case .sunnypilot(let artifact, _, _, _) = source { return artifact.url }
+    return URL(string: "https://huggingface.co/commaai/openpilot_driving_models/resolve/main/\(checkpoint)/big_driving_supercombo.onnx")!
+  }
+
+  var isSunnypilot: Bool { if case .sunnypilot = source { true } else { false } }
+
+  private static func sunnypilot(_ folder: String, _ file: String) -> URL {
+    URL(string: "https://huggingface.co/datasets/sunnypilot/sunnypilot_models_v1/resolve/main/models/recompiled1/\(folder)/\(file)")!
+  }
+
+  /// Impala v1.2 as sunnypilot compiled it: the place of each of its weights
+  private static let impala12Artifact = Download(
+    url: sunnypilot("model-Impala%20Model%20v1.2%20%28December%2016%2C%202026%29-939", "driving_impala_model_v1_2_december_16_2026_tinygrad.pkl"),
+    sha256: "d0b937a882c2a5f544d9045c3b25c0c2d4bbe3c712848bcc9dc62137ef5b4b96", bytes: 793754709)
+  /// sunnypilot's downloads, and Impala v1.2's ONNX if it isn't installed
+  private static let impala12Downloads: Int64 = 793754709 + 764143646
+
   static let all: [CatalogModel] = [
+    CatalogModel(id: "ass-driving-1.4", name: "Ass Driving Model v1.4", released: "December 27, 2026",
+                 checkpoint: "56c5e15a-5353-40b0-b977-5932e19fa59b/9180",
+                 sha256: "574d846bbcc2bdb503c8bf8b1f45b7283ebc3d914eba1059e1659bc90a461044", bytes: 793754708 + impala12Downloads,
+                 worksWithCoreML: true,
+                 source: .sunnypilot(artifact: Download(url: sunnypilot("model-Ass%20Driving%20Model%20v1.4%20%28December%2027%2C%202026%29-955",
+                                                          "driving_ass_driving_model_v1_4_december_27_2026_tinygrad.pkl"),
+                                                         sha256: "574d846bbcc2bdb503c8bf8b1f45b7283ebc3d914eba1059e1659bc90a461044", bytes: 793754708),
+                                     base: "impala-1.2", baseArtifact: impala12Artifact)),
+    CatalogModel(id: "ass-driving", name: "Ass Driving Model", released: "December 18, 2026",
+                 checkpoint: "600e037a-6db3-435b-acf9-9de760b673f3/192",
+                 sha256: "f6be0811cf86ed2c23cd769b8af11ef48b433b305266ff3cfe0d6f877fca39a1", bytes: 793754707 + impala12Downloads,
+                 worksWithCoreML: true,
+                 source: .sunnypilot(artifact: Download(url: sunnypilot("model-Ass%20Driving%20Model%20%28December%2018%2C%202026%29-949",
+                                                          "driving_ass_driving_model_december_18_2026_tinygrad.pkl"),
+                                                         sha256: "f6be0811cf86ed2c23cd769b8af11ef48b433b305266ff3cfe0d6f877fca39a1", bytes: 793754707),
+                                     base: "impala-1.2", baseArtifact: impala12Artifact)),
+    CatalogModel(id: "impala-1.3", name: "Impala Model v1.3", released: "December 17, 2026",
+                 checkpoint: "7b28765f-05db-4829-9f83-ad42645e1906/24576",
+                 sha256: "3ca8a674f00885aa29f0123931843338957b5699567880f345e435ab1fcbf466", bytes: 793723221 + impala12Downloads,
+                 source: .sunnypilot(artifact: Download(url: sunnypilot("model-Impala%20Model%20v1.3%20%28December%2017%2C%202026%29-942",
+                                                          "driving_impala_model_v1_3_december_17_2026_tinygrad.pkl"),
+                                                         sha256: "3ca8a674f00885aa29f0123931843338957b5699567880f345e435ab1fcbf466", bytes: 793723221),
+                                     base: "impala-1.2", baseArtifact: impala12Artifact,
+                                     // no norm on the vision features or before the heads
+                                     bypass: ["add_36": "view_39", "layer_norm_50": "select_2", "layer_norm_76": "select_5",
+                                              "layer_norm_102": "select_8"])),
     CatalogModel(id: "impala-1.2", name: "Impala Model v1.2", released: "December 16, 2026",
                  checkpoint: "0468a55e-bf03-45c9-a32e-e5d05f42b412/24576",
                  sha256: "1c0b59d6b9e5a499cf491bdd7020303f30bd2b022a5fba68ca57d42f4cb2627d", bytes: 764143646, worksWithCoreML: true),
@@ -244,6 +300,12 @@ final class ModelStore {
             work[id] = .converting
             try await Task.detached { try Self.install(at: place) { try Quantization.quantize(original, to: $0) } }.value
           }
+        } else if model.isSunnypilot {
+          let fp16 = mode == .neuralEngine ? place.appendingPathExtension("original") : place
+          if mode == .neuralEngine { try? FileManager.default.removeItem(at: fp16) }  // of an install that was cut short
+          defer { if mode == .neuralEngine { try? FileManager.default.removeItem(at: fp16) } }
+          try await importFromSunnypilot(model, quantization: mode == .int8 ? .int8 : .none, to: fp16, id: id)
+          if mode == .neuralEngine { try await Self.convertToCoreML(fp16, to: place) { self.work[id] = $0 } }
         } else {
           let progress = DownloadProgress { fraction in
             Task { @MainActor in if case .downloading = self.work[id] { self.work[id] = .downloading(fraction) } }
@@ -277,6 +339,69 @@ final class ModelStore {
       }
       tasks[id] = nil
     }
+  }
+
+  /// sunnypilot's compiled model, taken apart by its base: base's ONNX (or base, if it is installed beside it) and
+  /// base's compiled model tell where each weight is. Checked against the compiled model's own step before it is installed.
+  private func importFromSunnypilot(_ model: CatalogModel, quantization: Quantization, to place: URL, id: ModelProfile.ID) async throws {
+    guard case let .sunnypilot(artifact, baseID, baseArtifact, bypass) = model.source,
+          let base = CatalogModel.all.first(where: { $0.id == baseID }) else { return }
+    let fm = FileManager.default
+    var temporary: [URL] = []
+    defer { for url in temporary { try? fm.removeItem(at: url) } }
+    var reference = Self.folder(base, .fp16, in: place.deletingLastPathComponent())
+    let needsBase = !Self.holds(reference, base, .fp16)
+    let total = Double((needsBase ? base.bytes : 0) + baseArtifact.bytes + artifact.bytes)
+    var done: Int64 = 0
+
+    func fetch(_ url: URL, bytes: Int64, sha256: String) async throws -> URL {
+      let start = Double(done)
+      work[id] = .downloading(start / total)
+      let progress = DownloadProgress { fraction in
+        Task { @MainActor in
+          if case .downloading = self.work[id] { self.work[id] = .downloading((start + fraction * Double(bytes)) / total) }
+        }
+      }
+      let (file, response) = try await URLSession.shared.download(from: url, delegate: progress)
+      temporary.append(file)
+      let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+      guard code == 200 else { throw ModelError("Hugging Face answered \(code).") }
+      done += bytes
+      work[id] = .converting
+      guard try await Task.detached(operation: { try CoreMLTools.sha256(file) }).value == sha256 else {
+        throw ModelError("The download is not the expected file; nothing was installed.")
+      }
+      return file
+    }
+
+    if needsBase {
+      let onnx = try await fetch(base.url, bytes: base.bytes, sha256: base.sha256)
+      let converted = place.appendingPathExtension("base")
+      try? fm.removeItem(at: converted)
+      temporary.append(converted)
+      try await Task.detached { [converted, onnx, name = base.name] in
+        try FileManager.default.createDirectory(at: converted, withIntermediateDirectories: true)
+        try ONNXConverter.convert(onnx, to: converted, name: name)
+        try FileManager.default.removeItem(at: onnx)
+      }.value
+      reference = converted
+    }
+    let baseCompiled = try await fetch(baseArtifact.url, bytes: baseArtifact.bytes, sha256: baseArtifact.sha256)
+    let compiled = try await fetch(artifact.url, bytes: artifact.bytes, sha256: artifact.sha256)
+    try await Task.detached { [reference, compiled, baseCompiled, bypass, name = model.name] in
+      try Self.install(at: place) { folder in
+        let fp16 = quantization == .none ? folder : folder.appending(path: "original")
+        if quantization != .none { try FileManager.default.createDirectory(at: fp16, withIntermediateDirectories: true) }
+        try ArtifactConverter.convert(compiled, reference: reference, referenceArtifact: baseCompiled, bypass: bypass, to: fp16, name: name)
+        guard try ArtifactConverter.check(fp16, against: compiled).isEmpty else {
+          throw ModelError("Its outputs don't match the ones sunnypilot compiled; nothing was installed.")
+        }
+        if quantization != .none {
+          try Quantization.quantize(fp16, to: folder)
+          try FileManager.default.removeItem(at: fp16)
+        }
+      }
+    }.value
   }
 
   /// An fp16 folder to a Core ML one, checked to run on the Neural Engine.

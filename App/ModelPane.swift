@@ -208,6 +208,8 @@ private struct AddModelSheet: View {
   }
   private var destination: String { model.map { ModelStore.folder($0, mode, in: parent).path } ?? parent.path }
   private var exists: Bool { models.has(path: destination) }
+  /// sunnypilot's models are checked on the GPU while they are installed, which a drive must not wait for
+  private var importBlocked: Bool { isDriving && model?.isSunnypilot == true && mode != .neuralEngine }
 
   var body: some View {
     Group {
@@ -229,7 +231,7 @@ private struct AddModelSheet: View {
         HStack {
           VStack(alignment: .leading) {
             Text(model.name)
-            Text(model.released).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: model.isSunnypilot ? "\(model.released) · sunnypilot" : model.released).font(.caption).foregroundStyle(.secondary)
           }
           Spacer()
           Group {
@@ -278,6 +280,7 @@ private struct AddModelSheet: View {
 
       if let failure { Text(failure).foregroundStyle(.red) }
       if exists { Text("This model is already in the list.").foregroundStyle(.secondary) }
+      if !exists, importBlocked { Text("The comma is driving. Install this model when it is parked.").foregroundStyle(.red) }
 
       HStack {
         Button("Use Existing Folder…", action: chooseExisting)
@@ -288,7 +291,7 @@ private struct AddModelSheet: View {
           if mode == .neuralEngine { confirming = true } else { install(model) }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(model == nil || exists)
+        .disabled(model == nil || exists || importBlocked)
       }
     }
   }

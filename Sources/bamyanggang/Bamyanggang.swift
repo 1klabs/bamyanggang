@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self, NeuralBench.self, Verify.self],
+    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self, NeuralBench.self, Verify.self, Import.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -213,6 +213,36 @@ struct Soak: AsyncParsableCommand {
         }
       }
     }
+  }
+}
+
+/// A model sunnypilot publishes only compiled, from the model of the same architecture comma published as ONNX
+/// (tools/pkl2weights.py --reference-artifact, as the app does it), checked against the artifact's own step.
+struct Import: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Convert a compiled sunnypilot model (.pkl) by its reference model.")
+
+  @Argument(help: "The compiled model (.pkl).") var artifact: String
+  @Option(help: "The reference model, converted (graph.json, weights.safetensors).") var reference: String
+  @Option(help: "The reference model's own compiled artifact (.pkl).") var referenceArtifact: String
+  @Option(help: "Take a part out of the reference's graph: OLD=NEW uses tensor NEW wherever OLD was used.") var bypass: [String] = []
+  @Option(help: "Display name.") var name: String
+  @Option(help: "Output folder (must not exist).") var out: String
+
+  func run() async throws {
+    setenv("MLX_ENABLE_TF32", "0", 0)
+    let place = URL(fileURLWithPath: out)
+    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
+    let swaps = Dictionary(uniqueKeysWithValues: bypass.map { b in
+      let parts = b.split(separator: "=", maxSplits: 1).map(String.init)
+      return (parts[0], parts.count > 1 ? parts[1] : "")
+    })
+    let start = Date()
+    try ArtifactConverter.convert(URL(fileURLWithPath: artifact), reference: URL(fileURLWithPath: reference),
+                                  referenceArtifact: URL(fileURLWithPath: referenceArtifact), bypass: swaps, to: place, name: name)
+    print(String(format: "converted in %.1f s", Date().timeIntervalSince(start)))
+    let off = try ArtifactConverter.check(place, against: URL(fileURLWithPath: artifact))
+    print(off.isEmpty ? "every output slice follows the artifact's check" : "off: \(off.joined(separator: ", "))")
+    if !off.isEmpty { throw ExitCode.failure }
   }
 }
 
