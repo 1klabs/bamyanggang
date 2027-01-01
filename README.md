@@ -61,6 +61,17 @@ TEST_RUNNER_BAMYANGGANG_MODEL_DIR=$PWD/Models/fairy_tale make test
 
 Point the app at `Models/fairy_tale` (Settings → Model → + → Use Existing Folder…) or `make serve ARGS="--model Models/fairy_tale"`.
 
+Some models sunnypilot publishes only compiled (a `.pkl`, no ONNX): Ass Driving and Ass Driving v1.4, Impala v1.3. They have
+Impala v1.2's architecture, so their weights are found by where Impala v1.2's sit in its own compiled model, and checked
+against the step the `.pkl` was compiled with. The app does this when one of them is chosen in Settings → Model; it
+downloads both `.pkl` files, and Impala v1.2's ONNX unless Impala v1.2 is installed in the same place. By hand:
+
+```sh
+# the .pkl URLs are in sunnypilot's driving_models_chestnut_v28.json; Models/impala-1.2 is Impala v1.2 converted as above
+bamyanggang import Models/pkl/ass_driving_v1_4.pkl --reference Models/impala-1.2 --reference-artifact Models/pkl/impala_v1_2.pkl \
+  --name "Ass Driving Model v1.4" --out Models/ass_driving_v1_4
+```
+
 ## Neural Engine
 
 The big models since October 2026 can run on the Apple Neural Engine (ANE) through Core ML instead of on the GPU. On an M2 MacBook Air a frame takes

@@ -929,6 +929,16 @@
         }
       }
     },
+    "Its outputs don't match the ones sunnypilot compiled; nothing was installed." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "sunnypilot이 컴파일한 모델과 출력이 달라 아무것도 설치하지 않았습니다."
+          }
+        }
+      }
+    },
     "Keeps frames on time while the Mac charges. The display stays on meanwhile." : {
       "localizations" : {
         "ko" : {
@@ -1686,6 +1696,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Comma가 주행 중입니다. 주차한 뒤에 변환하세요."
+          }
+        }
+      }
+    },
+    "The comma is driving. Install this model when it is parked." : {
+      "localizations" : {
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comma가 주행 중입니다. 주차한 뒤에 설치하세요."
           }
         }
       }

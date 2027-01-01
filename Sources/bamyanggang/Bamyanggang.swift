@@ -10,7 +10,7 @@ import BamyanggangServer
 struct Bamyanggang: AsyncParsableCommand {
   static let configuration = CommandConfiguration(
     abstract: "Off-board big model inference for openpilot (GPU on LAN), on Apple Silicon.",
-    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self, NeuralBench.self],
+    subcommands: [Serve.self, Quantize.self, Bench.self, Profile.self, Soak.self, NeuralBench.self, Verify.self, Import.self],
     defaultSubcommand: Serve.self
   )
 }
@@ -213,5 +213,116 @@ struct Soak: AsyncParsableCommand {
         }
       }
     }
+  }
+}
+
+/// A model sunnypilot publishes only compiled, from the model of the same architecture comma published as ONNX
+/// (tools/pkl2weights.py --reference-artifact, as the app does it), checked against the artifact's own step.
+struct Import: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Convert a compiled sunnypilot model (.pkl) by its reference model.")
+
+  @Argument(help: "The compiled model (.pkl).") var artifact: String
+  @Option(help: "The reference model, converted (graph.json, weights.safetensors).") var reference: String
+  @Option(help: "The reference model's own compiled artifact (.pkl).") var referenceArtifact: String
+  @Option(help: "Take a part out of the reference's graph: OLD=NEW uses tensor NEW wherever OLD was used.") var bypass: [String] = []
+  @Option(help: "Display name.") var name: String
+  @Option(help: "Output folder (must not exist).") var out: String
+
+  func run() async throws {
+    setenv("MLX_ENABLE_TF32", "0", 0)
+    let place = URL(fileURLWithPath: out)
+    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
+    let swaps = Dictionary(uniqueKeysWithValues: bypass.map { b in
+      let parts = b.split(separator: "=", maxSplits: 1).map(String.init)
+      return (parts[0], parts.count > 1 ? parts[1] : "")
+    })
+    let start = Date()
+    try ArtifactConverter.convert(URL(fileURLWithPath: artifact), reference: URL(fileURLWithPath: reference),
+                                  referenceArtifact: URL(fileURLWithPath: referenceArtifact), bypass: swaps, to: place, name: name)
+    print(String(format: "converted in %.1f s", Date().timeIntervalSince(start)))
+    let off = try ArtifactConverter.check(place, against: URL(fileURLWithPath: artifact))
+    print(off.isEmpty ? "every output slice follows the artifact's check" : "off: \(off.joined(separator: ", "))")
+    if !off.isEmpty { throw ExitCode.failure }
+  }
+}
+
+/// Checks a converted model against its reference.safetensors (tools/make_reference.py, or the
+/// compiled artifact's own check from tools/pkl2weights.py) output by output, so a wrong part of
+/// the model shows up by name. A step's reference state is used when the reference has one.
+struct Verify: AsyncParsableCommand {
+  static let configuration = CommandConfiguration(abstract: "Compare a model with its reference outputs, per output slice.")
+
+  @Option(help: "Model directory (graph.json, weights.safetensors, reference.safetensors).") var model = "Models/big_driving"
+  @Option(help: "Also print every value of these output slices, model vs reference.") var show: [String] = []
+  @Option(help: "Write the step's outputs, model and reference, to this .npy-free raw float32 file pair (prefix).") var dump: String?
+
+  func run() async throws {
+    let directory = URL(fileURLWithPath: model)
+    let ref = try loadArrays(url: directory.appending(path: "reference.safetensors"))
+    let driving = try DrivingModel(directory: directory)
+    let steps = Set(ref.keys.compactMap { Int($0.split(separator: ".")[0]) }).count
+    var state = driving.initialState()
+    let slices = driving.metadata.outputSlices.compactMap { name, b -> (String, Int, Int)? in
+      guard b.count >= 2, let lo = b[0], let hi = b[1] else { return nil }
+      return (name, lo, hi)
+    }.sorted { $0.1 < $1.1 }
+    for step in 0..<steps {
+      if driving.states.allSatisfy({ ref["\(step).in.\($0.name)"] != nil }) {
+        state = driving.states.map { ref["\(step).in.\($0.name)"]! }
+      }
+      let frame = Dictionary(uniqueKeysWithValues: driving.inputs.map { ($0.name, ref["\(step).in.\($0.name)"]!) })
+      let (out, next) = driving.step(frame, state: state)
+      eval([out] + next)
+      let got = out.asType(.float32).reshaped([-1]).asArray(Float.self)
+      let want = ref["\(step).out.outputs"]!.asType(.float32).reshaped([-1]).asArray(Float.self)
+      try validate(got, against: want, step: step, name: "outputs")
+      if let dump {
+        try got.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).model.f32")) }
+        try want.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).ref.f32")) }
+      }
+      print("step \(step)        slice  corr     relErr   (meanAbs / mean|ref|)")
+      for (name, lo, hi) in slices where hi <= got.count && hi > lo {
+        let (c, r) = compare(Array(got[lo..<hi]), Array(want[lo..<hi]))
+        print(String(format: "  %-24@ %7.4f  %7.4f%@", name as NSString, c, r, r > 0.05 ? "  <-- off" : ""))
+        if show.contains(name) {
+          print("    model:     " + got[lo..<hi].prefix(16).map { String(format: "%.4f", $0) }.joined(separator: " "))
+          print("    reference: " + want[lo..<hi].prefix(16).map { String(format: "%.4f", $0) }.joined(separator: " "))
+          let errs = zip(got[lo..<hi], want[lo..<hi]).map { abs(Double($0) - Double($1)) }.sorted()
+          let scale = want[lo..<hi].map { abs(Double($0)) }.reduce(0, +) / Double(hi - lo)
+          print(String(format: "    |err| / mean|ref|: median %.4f  p90 %.4f  p99 %.4f  max %.4f", errs[errs.count / 2] / scale,
+                       errs[errs.count * 9 / 10] / scale, errs[errs.count * 99 / 100] / scale, errs.last! / scale))
+        }
+      }
+      for (spec, value) in zip(driving.states, next) {
+        guard let w = ref["\(step).out.next_\(spec.name)"] else { continue }
+        let actual = value.asType(.float32).reshaped([-1]).asArray(Float.self)
+        let expected = w.asType(.float32).reshaped([-1]).asArray(Float.self)
+        try validate(actual, against: expected, step: step, name: "next_\(spec.name)")
+        let (c, r) = compare(actual, expected)
+        print(String(format: "  next_%-19@ %7.4f  %7.4f%@", spec.name as NSString, c, r, r > 0.05 ? "  <-- off" : ""))
+      }
+      state = next
+    }
+  }
+
+  private func validate(_ actual: [Float], against expected: [Float], step: Int, name: String) throws {
+    guard !actual.isEmpty, actual.count == expected.count else {
+      throw ValidationError("Step \(step) has incompatible \(name) sizes.")
+    }
+    guard actual.allSatisfy(\.isFinite), expected.allSatisfy(\.isFinite) else {
+      throw ValidationError("Step \(step) has a non-finite value in \(name) or its reference.")
+    }
+  }
+
+  private func compare(_ a: [Float], _ b: [Float]) -> (corr: Double, relErr: Double) {
+    let n = Double(a.count)
+    let ma = a.reduce(0.0) { $0 + Double($1) } / n, mb = b.reduce(0.0) { $0 + Double($1) } / n
+    var cov = 0.0, va = 0.0, vb = 0.0, err = 0.0, scale = 0.0
+    for (x, y) in zip(a, b) {
+      let dx = Double(x) - ma, dy = Double(y) - mb
+      cov += dx * dy; va += dx * dx; vb += dy * dy
+      err += abs(Double(x) - Double(y)); scale += abs(Double(y))
+    }
+    return (va > 0 && vb > 0 ? cov / (va * vb).squareRoot() : (err == 0 ? 1 : 0), scale > 0 ? err / scale : err)
   }
 }
