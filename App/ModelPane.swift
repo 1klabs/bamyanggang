@@ -86,6 +86,7 @@ struct ModelPane: View {
             if work.canCancel { Button("Cancel") { models.cancel(profile) } }
           case nil where models.failures[profile.id] != nil:
             Button("Try Again") { models.retry(profile) { useIfFirst($0) } }
+              .disabled(models.installBlock(for: profile) != nil)
           case nil where server.profile == profile:
             EmptyView()
           case nil:
@@ -96,7 +97,9 @@ struct ModelPane: View {
           Text(status(profile).text)
         }
       } footer: {
-        if let failure = models.failures[profile.id] ?? (server.profile == profile ? server.switchFailure.map { String(app: $0) } : nil) {
+        if models.failures[profile.id] != nil, let blocked = models.installBlock(for: profile) {
+          Text(String(app: blocked)).foregroundStyle(.red)
+        } else if let failure = models.failures[profile.id] ?? (server.profile == profile ? server.switchFailure.map { String(app: $0) } : nil) {
           Text(failure).foregroundStyle(.red)
         } else if server.isDriving, server.profile != profile {
           Text("The comma is driving on another model. Switch when it is parked.")

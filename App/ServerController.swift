@@ -91,6 +91,7 @@ final class ServerController {
     preventSleep = defaults.bool(forKey: "preventSleep")
     staysAwakeClosed = defaults.bool(forKey: "staysAwakeClosed")
     holdsOffAnalysis = defaults.bool(forKey: "holdsOffAnalysis")
+    models.isDriving = { [weak self] in self?.isDriving ?? true }
     // before profiles (v0.1.0) there was one folder: the setting, or a default place
     if profile == nil, let old = try? models.add(folder: defaults.string(forKey: "modelPath") ?? Self.oldModelPath) {
       defaults.removeObject(forKey: "modelPath")

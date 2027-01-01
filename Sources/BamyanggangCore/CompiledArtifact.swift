@@ -176,11 +176,21 @@ public enum ArtifactConverter {
     let (outputs, _) = model.step(Dictionary(uniqueKeysWithValues: model.inputs.map { ($0.name, array(given[$0.name]!)) }),
                                   state: model.states.map { array(given[$0.name]!) })
     let got = outputs.asType(.float32).asArray(Float.self), expected = array(want).asType(.float32).reshaped([-1]).asArray(Float.self)
-    guard got.count == expected.count else { throw Failure("its outputs have another size") }
+    return try mismatchedSlices(got, expected: expected, slices: model.metadata.outputSlices, minimum: minimum)
+  }
+
+  static func mismatchedSlices(_ got: [Float], expected: [Float], slices: [String: [Int?]], minimum: Double) throws -> [String] {
+    guard !got.isEmpty, got.count == expected.count else { throw Failure("its outputs have another size") }
+    // Check the full vector, including hidden state and any values outside the slices.
+    // A NaN correlation would otherwise pass a comparison with the minimum.
+    guard got.allSatisfy(\.isFinite), expected.allSatisfy(\.isFinite), minimum.isFinite else {
+      throw Failure("the output check contains a non-finite value")
+    }
     var off: [String] = []
-    for (name, bounds) in model.metadata.outputSlices.sorted(by: { $0.key < $1.key }) {
-      guard bounds.count >= 2, let lo = bounds[0], let hi = bounds[1], lo < hi, hi <= got.count, hi - lo > 1 else { continue }
-      if correlation(got[lo..<hi], expected[lo..<hi]) < minimum { off.append(name) }
+    for (name, bounds) in slices.sorted(by: { $0.key < $1.key }) {
+      guard bounds.count >= 2, let lo = bounds[0], let hi = bounds[1], 0 <= lo, lo < hi, hi <= got.count, hi - lo > 1 else { continue }
+      let score = correlation(got[lo..<hi], expected[lo..<hi])
+      if !score.isFinite || score < minimum { off.append(name) }
     }
     return off
   }

@@ -275,6 +275,7 @@ struct Verify: AsyncParsableCommand {
       eval([out] + next)
       let got = out.asType(.float32).reshaped([-1]).asArray(Float.self)
       let want = ref["\(step).out.outputs"]!.asType(.float32).reshaped([-1]).asArray(Float.self)
+      try validate(got, against: want, step: step, name: "outputs")
       if let dump {
         try got.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).model.f32")) }
         try want.withUnsafeBytes { try Data($0).write(to: URL(fileURLWithPath: "\(dump).ref.f32")) }
@@ -294,10 +295,22 @@ struct Verify: AsyncParsableCommand {
       }
       for (spec, value) in zip(driving.states, next) {
         guard let w = ref["\(step).out.next_\(spec.name)"] else { continue }
-        let (c, r) = compare(value.asType(.float32).reshaped([-1]).asArray(Float.self), w.asType(.float32).reshaped([-1]).asArray(Float.self))
+        let actual = value.asType(.float32).reshaped([-1]).asArray(Float.self)
+        let expected = w.asType(.float32).reshaped([-1]).asArray(Float.self)
+        try validate(actual, against: expected, step: step, name: "next_\(spec.name)")
+        let (c, r) = compare(actual, expected)
         print(String(format: "  next_%-19@ %7.4f  %7.4f%@", spec.name as NSString, c, r, r > 0.05 ? "  <-- off" : ""))
       }
       state = next
+    }
+  }
+
+  private func validate(_ actual: [Float], against expected: [Float], step: Int, name: String) throws {
+    guard !actual.isEmpty, actual.count == expected.count else {
+      throw ValidationError("Step \(step) has incompatible \(name) sizes.")
+    }
+    guard actual.allSatisfy(\.isFinite), expected.allSatisfy(\.isFinite) else {
+      throw ValidationError("Step \(step) has a non-finite value in \(name) or its reference.")
     }
   }
 

@@ -212,6 +212,23 @@ final class ModelStore {
   private(set) var failures: [ModelProfile.ID: String] = [:]
   private var tasks: [ModelProfile.ID: Task<Void, Never>] = [:]
 
+  // Read the live value on the main actor, including after downloads and retries.
+  @ObservationIgnored var isDriving: @MainActor () -> Bool = { true }
+
+  func installBlock(for profile: ModelProfile) -> LocalizedStringResource? {
+    guard isDriving() else { return nil }
+    if profile.installedAs == .neuralEngine { return "The comma is driving. Convert the model when it is parked." }
+    if CatalogModel.all.contains(where: { $0.id == profile.catalogID && $0.isSunnypilot }) {
+      return "The comma is driving. Install this model when it is parked."
+    }
+    return nil
+  }
+
+  private func checkInstall(_ profile: ModelProfile) throws {
+    try Task.checkCancellation()
+    if let blocked = installBlock(for: profile) { throw ModelError(blocked) }
+  }
+
   init() {
     if let data = UserDefaults.standard.data(forKey: "modelProfiles"),
        let saved = try? JSONDecoder().decode([ModelProfile].self, from: data) { load(saved) }
@@ -279,15 +296,24 @@ final class ModelStore {
 
   private func run(_ profile: ModelProfile, _ model: CatalogModel, then done: @escaping @MainActor (ModelProfile) -> Void) {
     guard work[profile.id] == nil else { return }
+    if let blocked = installBlock(for: profile) {
+      failures[profile.id] = String(app: blocked)
+      return
+    }
     guard profile.usesCoreML != true || !isConvertingToCoreML else {
       failures[profile.id] = String(app: "Another model is being converted to Core ML. Try again when it is done.")
       return
     }
     let id = profile.id, mode = profile.installedAs, place = URL(fileURLWithPath: profile.path)
+    let report: @MainActor (Work) throws -> Void = { phase in
+      try self.checkInstall(profile)
+      self.work[id] = phase
+    }
     work[id] = .downloading(0)
     failures[id] = nil
     tasks[id] = Task {
       do {
+        try checkInstall(profile)
         if FileManager.default.fileExists(atPath: place.path) {
           guard Self.holds(place, model, mode) else {
             throw ModelError("\(place.path) already exists and is not this model. Choose another location.")
@@ -295,17 +321,18 @@ final class ModelStore {
         } else if mode != .fp16, case let original = Self.folder(model, .fp16, in: place.deletingLastPathComponent()),
                   Self.holds(original, model, .fp16) {
           if mode == .neuralEngine {
-            try await Self.convertToCoreML(original, to: place) { self.work[id] = $0 }
+            try await Self.convertToCoreML(original, to: place, report: report)
           } else {
             work[id] = .converting
             try await Task.detached { try Self.install(at: place) { try Quantization.quantize(original, to: $0) } }.value
           }
         } else if model.isSunnypilot {
-          let fp16 = mode == .neuralEngine ? place.appendingPathExtension("original") : place
-          if mode == .neuralEngine { try? FileManager.default.removeItem(at: fp16) }  // of an install that was cut short
+          let fp16 = mode == .neuralEngine ? place.appendingPathExtension(UUID().uuidString) : place
           defer { if mode == .neuralEngine { try? FileManager.default.removeItem(at: fp16) } }
-          try await importFromSunnypilot(model, quantization: mode == .int8 ? .int8 : .none, to: fp16, id: id)
-          if mode == .neuralEngine { try await Self.convertToCoreML(fp16, to: place) { self.work[id] = $0 } }
+          try await importFromSunnypilot(model, quantization: mode == .int8 ? .int8 : .none, to: fp16, profile: profile)
+          if mode == .neuralEngine {
+            try await Self.convertToCoreML(fp16, to: place, report: report)
+          }
         } else {
           let progress = DownloadProgress { fraction in
             Task { @MainActor in if case .downloading = self.work[id] { self.work[id] = .downloading(fraction) } }
@@ -321,7 +348,7 @@ final class ModelStore {
             try? FileManager.default.removeItem(at: original)  // of an install that was cut short
             try await Task.detached { try Self.convert(model, .none, from: file, to: original) }.value
             try? FileManager.default.removeItem(at: file)
-            try await Self.convertToCoreML(original, to: place) { self.work[id] = $0 }
+            try await Self.convertToCoreML(original, to: place, report: report)
           } else {
             try await Task.detached { try Self.convert(model, profile.quantization, from: file, to: place) }.value
           }
@@ -343,10 +370,10 @@ final class ModelStore {
 
   /// sunnypilot's compiled model, taken apart by its base: base's ONNX (or base, if it is installed beside it) and
   /// base's compiled model tell where each weight is. Checked against the compiled model's own step before it is installed.
-  private func importFromSunnypilot(_ model: CatalogModel, quantization: Quantization, to place: URL, id: ModelProfile.ID) async throws {
+  private func importFromSunnypilot(_ model: CatalogModel, quantization: Quantization, to place: URL, profile: ModelProfile) async throws {
     guard case let .sunnypilot(artifact, baseID, baseArtifact, bypass) = model.source,
           let base = CatalogModel.all.first(where: { $0.id == baseID }) else { return }
-    let fm = FileManager.default
+    let fm = FileManager.default, id = profile.id
     var temporary: [URL] = []
     defer { for url in temporary { try? fm.removeItem(at: url) } }
     var reference = Self.folder(base, .fp16, in: place.deletingLastPathComponent())
@@ -355,6 +382,7 @@ final class ModelStore {
     var done: Int64 = 0
 
     func fetch(_ url: URL, bytes: Int64, sha256: String) async throws -> URL {
+      try checkInstall(profile)
       let start = Double(done)
       work[id] = .downloading(start / total)
       let progress = DownloadProgress { fraction in
@@ -366,6 +394,7 @@ final class ModelStore {
       temporary.append(file)
       let code = (response as? HTTPURLResponse)?.statusCode ?? 0
       guard code == 200 else { throw ModelError("Hugging Face answered \(code).") }
+      try checkInstall(profile)
       done += bytes
       work[id] = .converting
       guard try await Task.detached(operation: { try CoreMLTools.sha256(file) }).value == sha256 else {
@@ -376,8 +405,7 @@ final class ModelStore {
 
     if needsBase {
       let onnx = try await fetch(base.url, bytes: base.bytes, sha256: base.sha256)
-      let converted = place.appendingPathExtension("base")
-      try? fm.removeItem(at: converted)
+      let converted = place.appendingPathExtension(UUID().uuidString)
       temporary.append(converted)
       try await Task.detached { [converted, onnx, name = base.name] in
         try FileManager.default.createDirectory(at: converted, withIntermediateDirectories: true)
@@ -388,34 +416,38 @@ final class ModelStore {
     }
     let baseCompiled = try await fetch(baseArtifact.url, bytes: baseArtifact.bytes, sha256: baseArtifact.sha256)
     let compiled = try await fetch(artifact.url, bytes: artifact.bytes, sha256: artifact.sha256)
-    try await Task.detached { [reference, compiled, baseCompiled, bypass, name = model.name] in
-      try Self.install(at: place) { folder in
-        let fp16 = quantization == .none ? folder : folder.appending(path: "original")
-        if quantization != .none { try FileManager.default.createDirectory(at: fp16, withIntermediateDirectories: true) }
-        try ArtifactConverter.convert(compiled, reference: reference, referenceArtifact: baseCompiled, bypass: bypass, to: fp16, name: name)
-        guard try ArtifactConverter.check(fp16, against: compiled).isEmpty else {
-          throw ModelError("Its outputs don't match the ones sunnypilot compiled; nothing was installed.")
-        }
-        if quantization != .none {
-          try Quantization.quantize(fp16, to: folder)
-          try FileManager.default.removeItem(at: fp16)
-        }
-      }
+    try checkInstall(profile)
+    let fp16 = place.deletingLastPathComponent().appending(path: ".import-\(UUID().uuidString)")
+    try fm.createDirectory(at: fp16, withIntermediateDirectories: true)
+    temporary.append(fp16)
+    try await Task.detached { [reference, name = model.name] in
+      try ArtifactConverter.convert(compiled, reference: reference, referenceArtifact: baseCompiled, bypass: bypass, to: fp16, name: name)
     }.value
+    // A drive can start while the files are downloading or weights are being matched.
+    try checkInstall(profile)
+    guard try await Task.detached(operation: { try ArtifactConverter.check(fp16, against: compiled) }).value.isEmpty else {
+      throw ModelError("Its outputs don't match the ones sunnypilot compiled; nothing was installed.")
+    }
+    try checkInstall(profile)
+    if quantization == .none {
+      try fm.moveItem(at: fp16, to: place)
+    } else {
+      try await Task.detached { try Self.install(at: place) { try Quantization.quantize(fp16, to: $0) } }.value
+    }
   }
 
   /// An fp16 folder to a Core ML one, checked to run on the Neural Engine.
-  nonisolated private static func convertToCoreML(_ original: URL, to place: URL, report: @MainActor (Work) -> Void) async throws {
+  nonisolated private static func convertToCoreML(_ original: URL, to place: URL, report: @MainActor (Work) throws -> Void) async throws {
     let fm = FileManager.default, partial = place.appendingPathExtension("partial")
     if !CoreMLTools.isInstalled {
-      await report(.installingTools)
+      try await report(.installingTools)
       try await CoreMLTools.install()
     }
     // Some chip/model combinations (e.g. base M4 + non-Impala graphs with SDPA) silently fall back to CPU (`NeuralError.tooSlow`).
     // Retry with progressively more conservative converter flags before giving up.
     let flagSets: [[String]] = [[], ["--no-sdpa"]]
     for (attempt, flags) in flagSets.enumerated() {
-      await report(.convertingToCoreML)
+      try await report(.convertingToCoreML)
       try? fm.removeItem(at: partial)
       try fm.createDirectory(at: partial, withIntermediateDirectories: true)
       do {
@@ -427,7 +459,7 @@ final class ModelStore {
         try fm.moveItem(at: compiled, to: NeuralModel.file(in: partial))
         try fm.copyItem(at: original.appending(path: "graph.json"), to: partial.appending(path: "graph.json"))
         try Task.checkCancellation()
-        await report(.preparing)
+        try await report(.preparing)
         try NeuralModel.check(partial)
         try Task.checkCancellation()
         try fm.moveItem(at: partial, to: place)
